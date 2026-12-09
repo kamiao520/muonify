@@ -1,0 +1,569 @@
+/* ============================================================
+   source-panel.js — 音源面板（登录 / 首选音源）
+
+   版式是 Muonium 自己的：顶部一排会伸缩的音源徽标——未选中时只剩
+   一个圆，选中后展开成「圆 + 名称」的胶囊（沿用灵动岛那套伸缩语感），
+   下面一张单卡承载登录 / 账号 / 安装说明，而不是左右两栏。
+
+   平台只留五家：酷狗、网易云、QQ、汽水、Spotify。
+   取流与登录协议长在插件上，宿主不内置：插件实现
+   login:{start,poll,cancel,logout,status} 就能在这里扫码；
+   没装的如实显示「未安装」，不画假二维码。
+   ============================================================ */
+(function () {
+  'use strict';
+
+  const MU = window.MU;
+  const U = MU.util;
+  const api = window.muonium;
+
+  /* 保留的五家。顺序按国内使用频次，Spotify 放最后作为国外常用的那个。 */
+  const KNOWN = [
+    { id: 'kugou', name: '酷狗音乐', short: '酷狗', letter: 'K', color: '#2CA2F0', app: '酷狗APP' },
+    { id: 'netease', name: '网易云音乐', short: '网易云', letter: '云', color: '#E60026', app: '网易云音乐' },
+    { id: 'qq', name: 'QQ音乐', short: 'QQ音乐', letter: 'Q', color: '#1EB236', app: 'QQ音乐' },
+    { id: 'qishui', name: '汽水音乐', short: '汽水', letter: '汽', color: '#00AECB', app: '汽水音乐' },
+    { id: 'spotify', name: 'Spotify', short: 'Spotify', letter: 'S', color: '#1DB954', app: 'Spotify' },
+  ];
+
+  const POLL_MS = 2000;
+  const TICK_LIMIT = 90; // 约 3 分钟，和二维码有效期对齐
+
+  /* 各家的图形标识：用描边的音乐语义图形，白线压在品牌色圆底上，
+     和 Muonium 自己的图标集（线条 + 圆角端点）是同一套语言。
+     不做商标复刻，只求一眼分得出：耳机 / 云 / 音符 / 气泡 / 声波。 */
+  const S = 'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"';
+  const LOGOS = {
+    kugou:
+      `<svg viewBox="0 0 24 24" ${S}><path d="M4.2 14.4v-1.9a7.8 7.8 0 0 1 15.6 0v1.9"/>` +
+      `<rect x="2.6" y="13.2" width="4.6" height="7.4" rx="2.3"/><rect x="16.8" y="13.2" width="4.6" height="7.4" rx="2.3"/></svg>`,
+    netease:
+      `<svg viewBox="0 0 24 24" ${S}><path d="M7.2 18.4h9.2a3.9 3.9 0 0 0 .5-7.77 5.9 5.9 0 0 0-11.3.1 3.4 3.4 0 0 0 1.6 7.67Z"/>` +
+      `<path d="M12.3 16.2v-4.6l3.2-.7v4.3"/></svg>`,
+    qq:
+      `<svg viewBox="0 0 24 24" ${S}><path d="M9.4 17.6V6.4l8.8-1.8v11.2"/>` +
+      `<circle cx="7.2" cy="17.7" r="2.3" fill="currentColor" stroke="none"/>` +
+      `<circle cx="16" cy="15.8" r="2.3" fill="currentColor" stroke="none"/></svg>`,
+    qishui:
+      `<svg viewBox="0 0 24 24"><circle cx="9.2" cy="9.4" r="3.3" fill="currentColor"/>` +
+      `<circle cx="15.6" cy="12.6" r="2.3" fill="currentColor" opacity=".85"/>` +
+      `<circle cx="10.2" cy="16.4" r="1.7" fill="currentColor" opacity=".7"/></svg>`,
+    spotify:
+      `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round">` +
+      `<path d="M5.2 9.4c3.9-1.6 8.9-1.2 12.8 1.1" stroke-width="2.2"/>` +
+      `<path d="M5.8 13c3.2-1.2 7.2-.9 10.5 1" stroke-width="1.85"/>` +
+      `<path d="M6.5 16.3c2.5-.9 5.5-.6 8 .8" stroke-width="1.5"/></svg>`,
+  };
+
+  /** 有图形就用图形，未知插件退回首字母 */
+  function badgeEl(id, installed, cls) {
+    const b = brandOf(id, installed);
+    const el = U.el('div', { class: cls });
+    el.style.background = b.color;
+    const svg = LOGOS[id];
+    if (svg) el.innerHTML = svg;
+    else el.textContent = b.letter;
+    return el;
+  }
+
+  function brandOf(id, installed) {
+    const known = KNOWN.find((k) => k.id === id);
+    if (installed && installed.brand && (installed.brand.letter || installed.brand.color)) {
+      return {
+        letter: installed.brand.letter || (known ? known.letter : String(installed.name || id).slice(0, 1)),
+        color: installed.brand.color || (known ? known.color : '#7c6cff'),
+      };
+    }
+    if (known) return { letter: known.letter, color: known.color };
+    return { letter: String((installed && installed.name) || id).slice(0, 1), color: '#7c6cff' };
+  }
+
+  function open(opts) {
+    if (document.querySelector('.srcpanel-layer')) return null;
+    const o = opts || {};
+
+    const st = {
+      list: [],       // 已安装插件
+      selected: '',
+      active: (MU.state && MU.state.sourceActive) || '',
+      status: {},     // id -> loginStatus
+      qr: null,       // { id, key, data, hint, state, error }
+      timer: 0,
+      polling: '',
+      busy: false,
+      note: '',
+      ticks: 0,
+    };
+
+    /* ---------------- 骨架 ---------------- */
+    const layer = U.el('div', { class: 'srcpanel-layer' });
+    const glow = U.el('div', { class: 'srcpanel__glow' });
+    const panel = U.el('div', { class: 'srcpanel' });
+    const head = U.el('div', { class: 'srcpanel__head' });
+    const titleBox = U.el('div', { class: 'srcpanel__titles' });
+    titleBox.appendChild(U.el('div', { class: 'srcpanel__title', text: '音源' }));
+    titleBox.appendChild(U.el('div', { class: 'srcpanel__sub', text: '登录自己的账号 · 选一个首选音源' }));
+    const done = U.el('button', { class: 'srcpanel__done', text: '完成' });
+    head.append(titleBox, done);
+
+    const tabs = U.el('div', { class: 'srcpanel__tabs' });
+    const card = U.el('div', { class: 'srcpanel__card' });
+    const note = U.el('div', { class: 'srcpanel__note' });
+
+    panel.append(head, tabs, card, note);
+    layer.append(glow, panel);
+    document.body.appendChild(layer);
+
+    /* 面板底光跟着当前封面主色走 —— 这是 Muonium 的取色语言，
+       不给每家平台配一块死色；品牌色只出现在徽标和卡片边缘。 */
+    try {
+      const cur = MU.player && MU.player.current;
+      const art = cur && MU.tags && MU.tags.coverUrl ? MU.tags.coverUrl(cur) : '';
+      if (art) {
+        glow.style.backgroundImage = `url("${art}")`;
+        glow.classList.add('has-art');
+      }
+    } catch {}
+
+    /* ---------------- 工具 ---------------- */
+    const say = (t) => {
+      st.note = t || '';
+      note.textContent = st.note;
+      note.classList.toggle('is-on', !!st.note);
+    };
+    const clearNote = () => say('');
+
+    const stopPoll = () => {
+      clearTimeout(st.timer);
+      st.timer = 0;
+      st.polling = '';
+      st.ticks = 0;
+    };
+
+    const close = () => {
+      stopPoll();
+      if (st.qr && st.qr.key && api && api.sources && api.sources.loginCancel) {
+        api.sources.loginCancel(st.qr.id, st.qr.key).catch(() => {});
+      }
+      layer.remove();
+      document.removeEventListener('keydown', onKey);
+      if (o.onClose) {
+        try {
+          o.onClose();
+        } catch {}
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') close();
+    };
+    done.addEventListener('click', close);
+    layer.addEventListener('click', (e) => {
+      if (e.target === layer) close();
+    });
+    document.addEventListener('keydown', onKey);
+
+    const installedOf = (id) => st.list.find((s) => s.id === id) || null;
+
+    /* ---------------- 顶部音源条 ---------------- */
+    function renderTabs() {
+      tabs.replaceChildren();
+      /* 先按五家的顺序排，再把「装了但不在这五家里」的插件接在后面 ——
+         插件通道是开放的，别人装个别的源不能因为不认识就被吞掉。 */
+      const ordered = KNOWN.slice();
+      for (const s of st.list) {
+        if (!ordered.some((k) => k.id === s.id)) {
+          ordered.push({ id: s.id, name: s.name || s.id, short: s.name || s.id, letter: String(s.name || s.id).slice(0, 1), color: '#7c6cff' });
+        }
+      }
+      for (const k of ordered) {
+        const inst = installedOf(k.id);
+        const b = brandOf(k.id, inst);
+        const tab = U.el('button', { class: 'srctab' });
+        tab.dataset.id = k.id;
+        // 展开成胶囊时用品牌色做底（CSS 里的 --brand）
+        tab.style.setProperty('--brand', b.color);
+        tab.classList.toggle('is-active', st.selected === k.id);
+        tab.classList.toggle('is-missing', !inst);
+
+        const badge = badgeEl(k.id, inst, 'srctab__badge');
+        tab.appendChild(badge);
+
+        const nameBox = U.el('div', { class: 'srctab__name' });
+        nameBox.appendChild(U.el('span', { text: k.short }));
+        tab.appendChild(nameBox);
+
+        // 已登录的点：用品牌色做，不额外引入一种颜色
+        const s = inst ? st.status[k.id] : null;
+        if (s && s.loggedIn) {
+          const dot = U.el('i', { class: 'srctab__dot' });
+          dot.style.background = b.color;
+          tab.appendChild(dot);
+        }
+        if (st.active === k.id) tab.classList.add('is-primary');
+
+        tab.title = !inst ? k.name + ' · 未安装' : s && s.loggedIn ? k.name + ' · ' + (s.nickname || '已登录') : k.name;
+        tab.addEventListener('click', () => select(k.id));
+        tabs.appendChild(tab);
+      }
+    }
+
+    /* ---------------- 卡片 ---------------- */
+    function cardHead(id, inst) {
+      const k = KNOWN.find((x) => x.id === id) || { name: id };
+      const b = brandOf(id, inst);
+      const s = inst ? st.status[id] : null;
+
+      const row = U.el('div', { class: 'srccard__head' });
+      const badge = badgeEl(id, inst, 'srccard__badge');
+      badge.style.boxShadow = `0 10px 26px -12px ${b.color}`;
+
+      const txt = U.el('div', { class: 'srccard__titles' });
+      txt.appendChild(U.el('div', { class: 'srccard__name', text: inst ? inst.name || k.name : k.name }));
+      const sub = U.el('div', { class: 'srccard__sub' });
+      if (!inst) sub.textContent = '未安装';
+      else if (s && s.loggedIn) sub.textContent = s.vip ? '已登录 · 会员' : '已登录';
+      else if (inst.hasLogin) sub.textContent = '未登录';
+      else sub.textContent = '无需登录';
+      txt.appendChild(sub);
+
+      row.append(badge, txt);
+
+      if (st.active === id) {
+        const pill = U.el('div', { class: 'srccard__primary', text: '首选' });
+        pill.style.color = `color-mix(in srgb, ${b.color} 68%, #fff 32%)`;
+        pill.style.background = `color-mix(in srgb, ${b.color} 20%, transparent)`;
+        row.appendChild(pill);
+      }
+      return row;
+    }
+
+    function qrBody(id) {
+      const box = U.el('div', { class: 'srccard__qrbox' });
+
+      const frame = U.el('div', { class: 'srccard__qr' });
+      if (st.qr && st.qr.id === id && st.qr.data) {
+        frame.appendChild(U.el('img', { src: st.qr.data, alt: '登录二维码' }));
+      } else {
+        frame.appendChild(U.el('div', { class: 'srccard__qrph' }, [U.el('i', { class: 'srccard__spin' })]));
+      }
+      box.appendChild(frame);
+
+      const tip = U.el('div', { class: 'srccard__qrtip' });
+      const lead = U.el('div', { class: 'srccard__lead' });
+      lead.textContent =
+        st.qr && st.qr.hint ? st.qr.hint : st.qr && st.qr.state === 'loading' ? '正在获取二维码…' : '用手机 APP 扫码';
+      tip.appendChild(lead);
+
+      const stateLine = U.el('div', { class: 'srccard__state' });
+      const q = st.qr ? st.qr.state : 'loading';
+      const map = {
+        loading: '正在向音源要二维码…',
+        pending: '等待扫码…',
+        scanned: '已扫码，请在手机上点「确认登录」',
+        expired: '二维码已过期，点「换一张二维码」',
+        done: '登录成功',
+        error: (st.qr && st.qr.error) || '获取二维码失败',
+      };
+      stateLine.textContent = map[q] || map.pending;
+      stateLine.classList.toggle('is-err', q === 'error' || q === 'expired');
+      stateLine.classList.toggle('is-ok', q === 'done');
+      tip.appendChild(stateLine);
+
+      if (q === 'pending') {
+        const steps = U.el('div', { class: 'srccard__steps' });
+        for (const t of ['手机打开该 APP 的「扫一扫」', '确认后本机自动接上', '登录态只留在本机']) {
+          steps.appendChild(U.el('div', { class: 'srccard__step', text: t }));
+        }
+        tip.appendChild(steps);
+      }
+      box.appendChild(tip);
+      return box;
+    }
+
+    function accBody(id) {
+      const s = st.status[id] || {};
+      const box = U.el('div', { class: 'srccard__acc' });
+      const line = U.el('div', { class: 'srccard__accline' });
+      line.appendChild(U.el('span', { class: 'srccard__accname', text: s.nickname || '已登录' }));
+      if (s.vip) line.appendChild(U.el('span', { class: 'srccard__vip', text: '会员' }));
+      box.appendChild(line);
+      if (s.userId) box.appendChild(U.el('div', { class: 'srccard__accid', text: 'ID ' + s.userId }));
+      box.appendChild(
+        U.el('div', {
+          class: 'srccard__acchint',
+          text: '登录态只写在本机音源目录，Muonium 不留副本，也不上传。',
+        })
+      );
+      return box;
+    }
+
+    function howBody(id, inst) {
+      const k = KNOWN.find((x) => x.id === id);
+      // 五家之外的插件也要能正确叫出名字，不能拿 id 顶
+      const label = (inst && inst.name) || (k && k.name) || id;
+      const box = U.el('div', { class: 'srccard__how' });
+      box.appendChild(U.el('div', { class: 'srccard__howlead', text: `Muonium 不内置${label}的取流代码` }));
+      const ol = U.el('ol', { class: 'srccard__ol' });
+      for (const t of [
+        '点下面「打开音源目录」',
+        '把该平台的音源脚本（.js / .native.cjs）放进去',
+        '关掉面板再打开，它就会出现在上面那排',
+      ]) {
+        ol.appendChild(U.el('li', { text: t }));
+      }
+      box.appendChild(ol);
+      box.appendChild(
+        U.el('div', {
+          class: 'srccard__howfoot',
+          text: '接口没有对外开放，社区方案依赖逆向协议。把取流代码打进安装包等于替别人背书，所以只留插件通道，脚本和依赖都由你自己提供。',
+        })
+      );
+      return box;
+    }
+
+    function renderCard() {
+      card.replaceChildren();
+      const id = st.selected;
+      const inst = installedOf(id);
+      const b = brandOf(id, inst);
+      card.style.setProperty('--brand', b.color);
+      card.classList.toggle('is-missing', !inst);
+      card.classList.toggle('is-logged', !!(inst && st.status[id] && st.status[id].loggedIn));
+
+      card.appendChild(cardHead(id, inst));
+
+      const body = U.el('div', { class: 'srccard__body' });
+      const s = inst ? st.status[id] || {} : null;
+      if (!inst) body.appendChild(howBody(id, null));
+      else if (s.loggedIn) body.appendChild(accBody(id));
+      else if (inst.hasLogin) body.appendChild(qrBody(id));
+      else {
+        // 已经装了、只是不需要登录：别再给它看安装步骤
+        const box = U.el('div', { class: 'srccard__how' });
+        box.appendChild(U.el('div', { class: 'srccard__howlead', text: '这个音源不需要登录' }));
+        box.appendChild(U.el('div', { text: '装好就能搜，取流和歌词都由插件自己处理，这里只负责切换。' }));
+        body.appendChild(box);
+      }
+      card.appendChild(body);
+
+      /* 底部动作 */
+      const foot = U.el('div', { class: 'srccard__foot' });
+
+      // 次要动作靠左，主操作靠右：别把「打开音源目录」这种辅助项排到主按钮后面
+      const openDir = U.el('button', { class: 'srcbtn is-quiet', text: '打开音源目录' });
+      openDir.addEventListener('click', async () => {
+        if (!api || !api.sources) return;
+        try {
+          await api.sources.openDir();
+          say('把脚本放进去后，关掉面板再打开');
+        } catch {}
+      });
+      foot.appendChild(openDir);
+
+      if (inst && inst.hasLogin && !s.loggedIn) {
+        const again = U.el('button', {
+          class: 'srcbtn',
+          text: st.qr && st.qr.state === 'expired' ? '重新获取二维码' : '换一张二维码',
+        });
+        again.addEventListener('click', () => startLogin(id, true));
+        foot.appendChild(again);
+      }
+
+      if (inst && s.loggedIn) {
+        const out = U.el('button', { class: 'srcbtn is-quiet', text: '退出登录' });
+        out.addEventListener('click', async () => {
+          if (out.dataset.armed !== '1') {
+            out.dataset.armed = '1';
+            out.textContent = '再点一次确认';
+            setTimeout(() => {
+              if (out.dataset.armed !== '1') return;
+              out.dataset.armed = '0';
+              out.textContent = '退出登录';
+            }, 3000);
+            return;
+          }
+          out.disabled = true;
+          const r = await api.sources.logout(id).catch(() => null);
+          if (r && r.ok) {
+            st.status[id] = { loggedIn: false };
+            st.qr = null;
+            renderTabs();
+            renderCard();
+            say('已退出登录，本机的登录文件已删除');
+          } else {
+            out.disabled = false;
+            say((r && r.error) || '退出失败');
+          }
+        });
+        foot.appendChild(out);
+      }
+
+      if (inst) {
+        const isPrimary = st.active === id;
+        const primary = U.el('button', {
+          class: 'srcbtn is-strong' + (isPrimary ? ' is-on' : ''),
+          text: isPrimary ? '当前首选' : '设为首选音源',
+        });
+        primary.disabled = isPrimary;
+        primary.addEventListener('click', () => {
+          setActive(id);
+          renderTabs();
+          renderCard();
+          say(`搜索时只用${inst.name || id}`);
+        });
+        foot.appendChild(primary);
+      }
+      card.appendChild(foot);
+
+      if (st.active) {
+        const all = U.el('button', { class: 'srccard__all', text: '切回「全部音源」' });
+        all.addEventListener('click', () => {
+          setActive('');
+          renderTabs();
+          renderCard();
+          say('搜索时使用全部已安装音源');
+        });
+        card.appendChild(all);
+      }
+    }
+
+    /* ---------------- 行为 ---------------- */
+    function setActive(id) {
+      st.active = id || '';
+      MU.state.sourceActive = st.active;
+      if (MU.store && MU.store.save) MU.store.save();
+    }
+
+    function select(id) {
+      if (st.selected === id) {
+        // 再点一次＝重新拉码，过期时不用去找按钮
+        const inst = installedOf(id);
+        if (inst && inst.hasLogin && !(st.status[id] && st.status[id].loggedIn)) startLogin(id, true);
+        return;
+      }
+      stopPoll();
+      clearNote();
+      st.selected = id;
+      st.qr = null;
+      renderTabs();
+      renderCard();
+      const inst = installedOf(id);
+      if (inst && inst.hasLogin && !(st.status[id] && st.status[id].loggedIn)) startLogin(id, false);
+    }
+
+    async function startLogin(id, force) {
+      if (!api || !api.sources || !api.sources.loginStart) {
+        say('桌面版才有扫码登录');
+        return;
+      }
+      if (st.busy && !force) return;
+      st.busy = true;
+      stopPoll();
+      st.qr = { id, state: 'loading', data: '', hint: '', key: '', error: '' };
+      if (st.selected === id) renderCard();
+
+      const r = await api.sources.loginStart(id).catch(() => null);
+      st.busy = false;
+      if (!r || !r.ok) {
+        st.qr.state = 'error';
+        st.qr.error = (r && r.error) || '获取二维码失败';
+        if (st.selected === id) renderCard();
+        return;
+      }
+      st.qr = {
+        id,
+        key: r.key || '',
+        data: r.qr || '',
+        hint: r.hint || '',
+        state: r.qr ? 'pending' : 'error',
+        error: r.qr ? '' : '这个音源没有返回二维码',
+      };
+      if (st.selected === id) renderCard();
+      if (st.qr.key && st.qr.state === 'pending') poll(id, r.key);
+    }
+
+    function poll(id, key) {
+      stopPoll();
+      st.polling = id;
+      const tick = async () => {
+        if (st.polling !== id || st.selected !== id) return;
+        st.ticks += POLL_MS / 1000;
+        if (st.ticks > TICK_LIMIT) {
+          stopPoll();
+          st.qr.state = 'expired';
+          if (st.selected === id) renderCard();
+          return;
+        }
+        // 只更新状态行，避免整卡重绘导致二维码闪一下
+        const line = card.querySelector('.srccard__state');
+        if (line && st.qr && st.qr.state === 'pending') line.textContent = `等待扫码… ${st.ticks}s`;
+
+        const r = await api.sources.loginPoll(id, key).catch(() => null);
+        if (st.polling !== id) return;
+        if (!r) {
+          st.timer = setTimeout(tick, POLL_MS * 2);
+          return;
+        }
+        if (!r.ok) {
+          st.qr.state = 'error';
+          st.qr.error = r.error || '轮询失败';
+          if (st.selected === id) renderCard();
+          stopPoll();
+          return;
+        }
+        if (r.state === 'done') {
+          stopPoll();
+          st.qr.state = 'done';
+          st.status[id] = Object.assign({ loggedIn: true }, r.account || {});
+          renderTabs();
+          renderCard();
+          say('登录成功' + (r.account && r.account.nickname ? '：' + r.account.nickname : ''));
+          return;
+        }
+        if (r.state === 'expired' || r.state === 'error') {
+          stopPoll();
+          st.qr.state = r.state;
+          st.qr.error = r.error || '';
+          if (st.selected === id) renderCard();
+          return;
+        }
+        if (r.state === 'scanned' && st.qr.state !== 'scanned') {
+          st.qr.state = 'scanned';
+          if (st.selected === id) renderCard();
+        }
+        st.timer = setTimeout(tick, POLL_MS);
+      };
+      st.timer = setTimeout(tick, POLL_MS);
+    }
+
+    /* ---------------- 启动 ---------------- */
+    async function init() {
+      st.list = ((MU.sources && MU.sources.state && MU.sources.state.list) || []).slice();
+      // 默认落在首选音源上；没有首选就取第一个已安装的，都没有就第一家
+      st.selected =
+        (st.active && st.list.some((s) => s.id === st.active) && st.active) ||
+        (st.list.length ? st.list[0].id : KNOWN[0].id);
+      renderTabs();
+      renderCard();
+
+      await Promise.all(
+        st.list.map(async (s) => {
+          const r = await api.sources.loginStatus(s.id).catch(() => null);
+          if (r) st.status[s.id] = r;
+        })
+      );
+      renderTabs();
+      renderCard();
+
+      const inst = installedOf(st.selected);
+      if (inst && inst.hasLogin && !(st.status[inst.id] && st.status[inst.id].loggedIn)) {
+        startLogin(inst.id, false);
+      }
+    }
+
+    init();
+    return { close };
+  }
+
+  MU.SourcePanel = { open };
+})();

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+<title>Muonium</title>
+<link rel="stylesheet" href="css/mini.css" />
+</head>
+<body>
+  <div class="mini" id="mini">
+    <div class="mini__bg" aria-hidden="true"></div>
+    <div class="mini__art" id="art">
+      <img id="art-img" alt="" hidden />
+      <span class="mini__ph" id="art-ph">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.2 17.6V5.4l9-1.8v11.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><ellipse cx="6.8" cy="18" rx="2.5" ry="2.1" fill="currentColor"/><ellipse cx="15.8" cy="16" rx="2.5" ry="2.1" fill="currentColor"/></svg>
+      </span>
+    </div>
+
+    <div class="mini__body">
+      <div class="mini__title truncate" id="title">未在播放</div>
+      <div class="mini__sub truncate" id="sub">在 Muonium 里选一首歌</div>
+      <div class="mini__lyric" id="lyric" hidden>
+        <div class="mini__lyric-row is-cur truncate" id="lyric-cur"></div>
+        <div class="mini__lyric-row is-tr truncate" id="lyric-tr" hidden></div>
+        <div class="mini__lyric-row is-next truncate" id="lyric-next"></div>
+      </div>
+      <div class="mini__foot">
+        <button class="mini__lyr" id="lyr" title="显示 / 隐藏歌词" aria-label="显示或隐藏歌词" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h9M5 17h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <div class="mini__seek" id="seek">
+          <div class="mini__bar"><i id="fill"></i></div>
+          <span class="mini__time" id="time">0:00</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="mini__ctl">
+      <button id="prev" title="上一首" aria-label="上一首">
+        <svg viewBox="0 0 24 24"><path d="M18.4 5.8v12.4a.9.9 0 0 1-1.38.76L9 13.4v4.8a1 1 0 0 1-2 0V5.8a1 1 0 0 1 2 0v4.8l8.02-5.56a.9.9 0 0 1 1.38.76z" fill="currentColor"/></svg>
+      </button>
+      <button id="play" class="is-play" title="播放 / 暂停" aria-label="播放或暂停">
+        <svg class="ic-play" viewBox="0 0 24 24"><path d="M8 5.2v13.6a.8.8 0 0 0 1.22.68l10.4-6.8a.8.8 0 0 0 0-1.36L9.22 4.52A.8.8 0 0 0 8 5.2z" fill="currentColor"/></svg>
+        <svg class="ic-pause" viewBox="0 0 24 24"><rect x="6.6" y="5" width="3.6" height="14" rx="1.4" fill="currentColor"/><rect x="13.8" y="5" width="3.6" height="14" rx="1.4" fill="currentColor"/></svg>
+      </button>
+      <button id="next" title="下一首" aria-label="下一首">
+        <svg viewBox="0 0 24 24"><path d="M5.6 5.8v12.4a.9.9 0 0 0 1.38.76L15 13.4v4.8a.9.9 0 0 0 2 0V5.8a.9.9 0 0 0-2 0v4.8L6.98 5.04A.9.9 0 0 0 5.6 5.8z" fill="currentColor"/></svg>
+      </button>
+    </div>
+
+    <button class="mini__close" id="close" title="关闭悬浮窗" aria-label="关闭悬浮窗">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <script src="js/mini.js"></script>
+</body>
+</html>

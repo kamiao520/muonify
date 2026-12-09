@@ -1,0 +1,51 @@
+{
+  "name": "muonium-desktop",
+  "productName": "Muonium",
+  "version": "1.0.0",
+  "description": "Muonium Desktop — a liquid-glass music player for your local library, with word-by-word lyrics, dynamic island, and listen-together rooms.",
+  "main": "electron/main.js",
+  "author": "Muonium Desktop",
+  "license": "Apache-2.0",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev --demo",
+    "test": "node test/logic.test.js",
+    "build": "bash build-portable.sh",
+    "icon": "node build/set-icon.js"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "rcedit": "^5.0.1"
+  },
+  "build": {
+    "appId": "cc.melodify.muonium.desktop",
+    "productName": "Muonium",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
+  },
+  "dependencies": {
+    "rcedit": "^5.0.1"
+  }
+}

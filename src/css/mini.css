@@ -1,0 +1,626 @@
+/* ============================================================
+   mini.css — 桌面悬浮窗（独立窗口，透明背景 + 玻璃卡片）
+   ============================================================ */
+
+:root {
+  --accent: #7c6cff;
+  --tx-1: #f4f4f8;
+  --tx-2: #c9c9d4;
+  --tx-4: #8c8c9c;
+  --dur: 0.18s;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* hidden 属性必须压过下面那些 display:grid/block，
+   否则「有封面时藏占位图」根本不起作用，两个会叠在一起 */
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  color: var(--tx-1);
+  font-family: "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------- card ---------------- */
+
+.mini {
+  position: fixed;
+  inset: 0;
+  /* 两种状态共用这一套网格：封面占左列（跨标题/歌手/歌词三行），
+     进度条那行通栏。收起/展开只改尺寸与显隐，不改结构 → 不会有跳帧 */
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto;
+  align-content: center;
+  column-gap: 12px;
+  row-gap: 1px;
+  padding: 6px 14px;
+  border-radius: 18px;
+  /* 底板交给 .mini__bg，这里透明。底板可单独调到 0，文字不受影响 */
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, calc(0.09 * var(--bg, 1)));
+  box-shadow:
+    0 18px 42px -20px rgba(0, 0, 0, calc(0.85 * var(--bg, 1))),
+    inset 0 1px 0 rgba(255, 255, 255, calc(0.07 * var(--bg, 1)));
+  user-select: none;
+  overflow: hidden;
+  cursor: default;
+}
+
+/* 可调透明度的底板层。
+   不用 opacity：离屏/未显示的窗口上 opacity 的合成层可能不刷新，
+   计算值是 0 但画出来还是 94%。直接把透明度算进颜色里最稳。 */
+.mini__bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    158deg,
+    color-mix(in srgb, #22222c calc(var(--bg, 1) * 94%), transparent),
+    color-mix(in srgb, #0d0d13 calc(var(--bg, 1) * 97%), transparent)
+  );
+  pointer-events: none;
+}
+
+/* 顶部一道极细的高光，和主界面的玻璃保持同一套语言 */
+.mini::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  opacity: var(--bg, 1);
+  pointer-events: none;
+}
+
+/* ---------------- artwork ---------------- */
+
+.mini__art {
+  position: relative;
+  z-index: 1;
+  grid-column: 1;
+  grid-row: 1 / 4;
+  align-self: center;
+  width: 66px;
+  height: 66px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.055);
+  box-shadow:
+    0 8px 20px -10px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  /* 两种状态之间换尺寸，和窗口同速，不硬切 */
+  transition: width 240ms cubic-bezier(0.33, 0, 0.2, 1), height 240ms cubic-bezier(0.33, 0, 0.2, 1);
+}
+
+.mini.is-expanded .mini__art {
+  width: 84px;
+  height: 84px;
+}
+
+.mini__art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mini__ph {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--tx-4);
+}
+
+.mini__ph svg {
+  width: 42%;
+  height: 42%;
+}
+
+/* ---------------- text ---------------- */
+
+/* 只是个包装层，让它的孩子直接落进 .mini 的网格。
+   注意：display:contents 之后 body 那层 position/z-index 就没了，
+   所以下面每个格子都自己带 position:relative; z-index:1，
+   否则绝对定位的底板 .mini__bg 会盖在文字上，字看起来发灰 */
+.mini__body {
+  display: contents;
+}
+
+.mini__title {
+  font-size: clamp(13px, 4.1vw, 17px);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
+}
+
+.mini__sub {
+  font-size: clamp(10.5px, 3.15vw, 12.5px);
+  color: var(--tx-4);
+  line-height: 1.3;
+}
+
+/* ---------------- lyrics ---------------- */
+
+.mini__lyric {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.mini__lyric-row {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.3;
+  transition: color 0.18s ease;
+}
+
+.mini__lyric-row.is-cur {
+  font-size: clamp(12px, 3.5vw, 14.5px);
+  font-weight: 600;
+  color: #fff;
+  letter-spacing: 0.01em;
+}
+
+.mini__lyric-row.is-tr {
+  font-size: clamp(10.5px, 2.9vw, 12px);
+  color: rgba(255, 255, 255, 0.62);
+  font-weight: 400;
+  letter-spacing: 0.01em;
+}
+
+.mini__lyric-row.is-next {
+  font-size: clamp(10.5px, 2.9vw, 12px);
+  color: rgba(255, 255, 255, 0.42);
+}
+
+/* ---------------- progress ---------------- */
+
+.mini__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  min-width: 0;
+}
+
+/* 歌词开关：细条放在进度条左端，不抢标题的宽度 */
+.mini__lyr {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, calc(0.08 * var(--bg, 1) + 0.02));
+  color: var(--tx-4);
+  cursor: pointer;
+  transition: background var(--dur) ease, color var(--dur) ease;
+}
+
+.mini__lyr svg {
+  width: 12px;
+  height: 12px;
+}
+
+.mini__lyr:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--tx-1);
+}
+
+.mini__lyr.is-on {
+  background: color-mix(in srgb, var(--accent) 80%, transparent);
+  color: #fff;
+}
+
+.mini__seek {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 0 1px;
+  cursor: pointer;
+}
+
+.mini__bar {
+  position: relative;
+  flex: 1 1 auto;
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.mini__bar i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-radius: 3px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 75%, white), var(--accent));
+  transition: width 0.25s linear;
+}
+
+.mini__time {
+  flex: none;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--tx-4);
+  opacity: 0.9;
+}
+
+/* ---------------- hover controls ---------------- */
+
+.mini__ctl {
+  position: absolute;
+  z-index: 2;
+  right: 10px;
+  top: 50%;
+  translate: 0 -50%;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 3px 4px 3px 18px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(18, 18, 25, 0),
+    rgba(18, 18, 25, calc(0.94 * var(--bg, 1))) 42%
+  );
+  /* 常态就露出来（半透明），只在悬停时加深。
+     纯 hover 才显示的话，很多人根本找不到按钮。 */
+  opacity: 0.55;
+  transition: opacity var(--dur) ease;
+}
+
+.mini:hover .mini__ctl {
+  opacity: 1;
+}
+
+.mini__ctl button,
+.mini__close {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--tx-2);
+  cursor: pointer;
+  transition: background var(--dur) ease, color var(--dur) ease, transform 0.12s ease;
+}
+
+.mini__ctl button:hover,
+.mini__close:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.mini__ctl button:active,
+.mini__close:active {
+  transform: scale(0.92);
+}
+
+.mini__ctl svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* 播放/暂停图标互换 */
+.mini__ctl #play .ic-pause {
+  display: none;
+}
+
+.mini__ctl #play.is-playing .ic-play {
+  display: none;
+}
+
+.mini__ctl #play.is-playing .ic-pause {
+  display: block;
+}
+
+.mini__close {
+  position: absolute;
+  z-index: 2;
+  right: 6px;
+  top: 4px;
+  width: 20px;
+  height: 20px;
+  opacity: 0.4;
+  transition: opacity var(--dur) ease, background var(--dur) ease;
+}
+
+.mini__close svg {
+  width: 12px;
+  height: 12px;
+}
+
+.mini:hover .mini__close {
+  opacity: 0.8;
+}
+
+.mini:hover .mini__close:hover {
+  opacity: 1;
+}
+
+/* ---------------- size variants ---------------- */
+
+:root[data-size="s"] .mini {
+  padding: 0 10px;
+  gap: 9px;
+  border-radius: 14px;
+}
+
+:root[data-size="s"] .mini__art {
+  height: calc(100% - 18px);
+  max-height: 84px;
+  border-radius: 8px;
+}
+
+:root[data-size="s"] .mini__time {
+  display: none;
+}
+
+/* 最窄档只留播放键，否则 260px 里歌名没地方放 */
+:root[data-size="s"] .mini__body {
+  padding-right: 38px;
+}
+
+:root[data-size="s"] .mini__ctl {
+  padding: 3px 2px;
+  background: none;
+}
+
+:root[data-size="s"] .mini__ctl #prev,
+:root[data-size="s"] .mini__ctl #next {
+  display: none;
+}
+
+:root[data-size="l"] .mini {
+  padding: 0 18px;
+  gap: 16px;
+  border-radius: 22px;
+}
+
+:root[data-size="l"] .mini__art {
+  height: calc(100% - 28px);
+  max-height: 124px;
+  border-radius: 13px;
+}
+
+/* 最窄档放不下两行歌词，只留当前句 */
+:root[data-size="s"] .mini__lyric-row.is-next {
+  display: none;
+}
+
+/* 没在播放时整体压暗一点，不至于太抢眼 */
+.mini.is-idle .mini__art {
+  opacity: 0.6;
+}
+
+.mini.is-idle .mini__seek {
+  opacity: 0.35;
+}
+
+/* 背景调到很低时给文字加投影，桌面再花也能读 */
+.mini.is-bare .mini__title,
+.mini.is-bare .mini__sub,
+.mini.is-bare .mini__lyric-row,
+.mini.is-bare .mini__time {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92), 0 0 12px rgba(0, 0, 0, 0.55);
+}
+
+.mini.is-bare .mini__title {
+  color: #fff;
+}
+
+.mini.is-bare .mini__sub {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.mini.is-bare .mini__lyric-row.is-next {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.mini.is-bare .mini__time {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.mini.is-bare .mini__bar {
+  background: rgba(0, 0, 0, 0.4);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+/* 底板没了，按钮得靠自己跟背景分开 */
+.mini.is-bare .mini__ctl button,
+.mini.is-bare .mini__lyr,
+.mini.is-bare .mini__close {
+  color: #fff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+}
+
+.mini.is-bare .mini__lyr svg,
+.mini.is-bare .mini__ctl svg {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+}
+
+/* ---------------- 收起 / 展开 ----------------
+   两种状态共用同一套网格，只有「多出来的东西」在变短/变长：
+     歌手行、下一句歌词、歌词开关、时间、切歌键 —— 高度/宽度 0 ↔ 实际值。
+   以前是 display:none 瞬间切换布局，而窗口高度是主进程补间过去的，
+   两者不同步：切换那一帧标题整体上移 24px、进度条下移 13px，看起来就是
+   「多闪了一帧」。现在布局恒定、只让属性过渡，和窗口同步长大，不再有跳帧。 */
+/* 过渡挂在「目标状态」上：展开时用 is-expanded 里那套（慢淡入、带延迟），
+   收起时用基础那套（高度收得快、字先淡掉）—— 否则收缩过程中会看到
+   被裁掉半截的文字，比直接切还难看。 */
+.mini__sub {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-height 200ms cubic-bezier(0.33, 0, 0.2, 1), opacity 100ms linear;
+}
+.mini.is-expanded .mini__sub {
+  max-height: 20px;
+  opacity: 1;
+  transition: max-height 240ms cubic-bezier(0.33, 0, 0.2, 1), opacity 200ms linear 40ms;
+}
+
+.mini__lyric-row.is-next {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-height 200ms cubic-bezier(0.33, 0, 0.2, 1), opacity 100ms linear;
+}
+.mini.is-expanded .mini__lyric-row.is-next {
+  max-height: 18px;
+  opacity: 1;
+  transition: max-height 240ms cubic-bezier(0.33, 0, 0.2, 1), opacity 200ms linear 70ms;
+}
+
+/* 歌词开关和时间：宽度从 0 长出来，进度条长度跟着一起变，不会突然缩短 */
+.mini__lyr {
+  width: 0;
+  padding: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: width 200ms cubic-bezier(0.33, 0, 0.2, 1), opacity 90ms linear;
+}
+.mini.is-expanded .mini__lyr {
+  width: 18px;
+  opacity: 1;
+  pointer-events: auto;
+  transition: width 240ms cubic-bezier(0.33, 0, 0.2, 1), opacity 180ms linear 60ms;
+}
+
+.mini__time {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  /* 不给 nowrap 的话，max-width:0 会把「0:00 / 3:34」折成好几行，
+     整个进度条那行会被撑到 40 多像素高 */
+  white-space: nowrap;
+  transition: max-width 200ms cubic-bezier(0.33, 0, 0.2, 1), opacity 90ms linear;
+}
+.mini.is-expanded .mini__time {
+  max-width: 70px;
+  opacity: 0.9;
+  transition: max-width 240ms cubic-bezier(0.33, 0, 0.2, 1), opacity 180ms linear 80ms;
+}
+
+/* 切歌键：收起态留 0 宽，展开时从右往左长出来 */
+.mini__ctl #prev,
+.mini__ctl #next {
+  width: 0;
+  padding: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: width 200ms cubic-bezier(0.33, 0, 0.2, 1), opacity 90ms linear;
+}
+.mini.is-expanded .mini__ctl #prev,
+.mini.is-expanded .mini__ctl #next {
+  width: 26px;
+  opacity: 1;
+  pointer-events: auto;
+  transition: width 240ms cubic-bezier(0.33, 0, 0.2, 1), opacity 180ms linear 90ms;
+}
+
+.mini__close {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms linear;
+}
+.mini.is-expanded .mini__close {
+  opacity: 0.4;
+  pointer-events: auto;
+  transition: opacity 180ms linear 100ms;
+}
+
+.mini__foot {
+  transition: padding-right 240ms cubic-bezier(0.33, 0, 0.2, 1);
+}
+
+/* ---- 网格落位：两种状态一致，只有尺寸和显隐在变 ---- */
+.mini__title {
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+.mini__sub {
+  grid-column: 2;
+  grid-row: 2;
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+.mini__lyric {
+  grid-column: 2;
+  grid-row: 3;
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  margin-top: 3px;
+}
+.mini__foot {
+  grid-column: 1 / -1;
+  grid-row: 4;
+  position: relative;
+  z-index: 1;
+  margin-top: 6px;
+  /* 给右下角那排控制键让位，进度条不会被压住 */
+  padding-right: 34px;
+}
+.mini.is-expanded .mini__foot {
+  padding-right: 96px;
+}
+
+/* 切歌键挂在底行右端：和进度条同一条基线，两种状态下位置不变，不会上下漂。
+   底行右侧留的 34/96px 就是给它让的位置（见上面的 .mini__foot） */
+.mini__ctl {
+  position: relative;
+  grid-column: 1 / -1;
+  grid-row: 4;
+  justify-self: end;
+  align-self: center;
+  z-index: 2;
+  top: auto;
+  right: auto;
+  translate: 0 0;
+  padding: 2px;
+  background: none;
+  opacity: 0.6;
+  transition: opacity var(--dur) ease;
+}
+.mini:hover .mini__ctl {
+  opacity: 1;
+}

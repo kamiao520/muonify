@@ -1,0 +1,36 @@
+# ---- 依赖 ----
+node_modules/
+sources-dev/node_modules/
+
+# ---- 构建产物 ----
+# release/ 是 build-portable.sh 打出来的绿色版（约 278MB），源码仓库不该带
+release/
+dist/
+*.asar
+*.exe
+*.blockmap
+*.nsis.7z
+
+# ---- 测试产物 ----
+# test/ 里的截图是调试用的，且可能拍到本机歌单、账号信息
+test/*.png
+test/shot-*.png
+test/*.log
+*.log
+
+# ---- 本机运行时数据 ----
+# 登录态 token 只存在 %APPDATA%\Muonium\sources\，绝不入仓
+.kugou-session.json
+*session*.json
+# 设备指纹（含本机网卡 MAC、guid、mid），只在本机生成
+.kugou-device.json
+.env
+.env.*
+
+# ---- 系统 / 编辑器 ----
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp

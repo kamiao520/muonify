@@ -1,0 +1,1416 @@
+/* ============================================================
+   Fullscreen lyrics — four layout engines sharing one engine
+   ============================================================ */
+
+.lyr {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: none;
+  flex-direction: column;
+  overflow: hidden;
+  /* opaque fallback so the shell never bleeds through when art is missing */
+  background:
+    radial-gradient(110% 80% at 18% 12%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 58%),
+    radial-gradient(90% 70% at 86% 88%, color-mix(in srgb, var(--accent-2) 18%, transparent) 0%, transparent 58%),
+    #06060a;
+}
+html[data-theme="light"] .lyr {
+  background:
+    radial-gradient(110% 80% at 18% 12%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 58%),
+    radial-gradient(90% 70% at 86% 88%, color-mix(in srgb, var(--accent-2) 14%, transparent) 0%, transparent 58%),
+    #f3f4f8;
+}
+/* visibility is owned by display, so it can never be stuck mid-fade */
+.lyr.is-open {
+  display: flex;
+}
+.lyr.is-open .lyr__body {
+  animation: lyr-rise var(--dur-3) var(--ease-soft) both;
+}
+.lyr.is-open .lyr__body {
+  animation-delay: 60ms;
+}
+@keyframes lyr-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.lyr__bg {
+  position: absolute;
+  inset: -12%;
+  background-size: cover;
+  background-position: center;
+  filter: blur(80px) saturate(150%) brightness(0.55);
+  scale: 1.15;
+  transition: background-image var(--dur-4);
+}
+.lyr__veil {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(90% 70% at 20% 20%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 62%),
+    radial-gradient(80% 70% at 88% 82%, color-mix(in srgb, var(--accent-2) 20%, transparent) 0%, transparent 60%),
+    linear-gradient(180deg, rgba(6, 6, 10, 0.55) 0%, rgba(6, 6, 10, 0.82) 100%);
+}
+html[data-theme="light"] .lyr__veil {
+  background:
+    radial-gradient(90% 70% at 20% 20%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 62%),
+    radial-gradient(80% 70% at 88% 82%, color-mix(in srgb, var(--accent-2) 12%, transparent) 0%, transparent 60%),
+    linear-gradient(180deg, rgba(250, 250, 253, 0.72) 0%, rgba(246, 247, 251, 0.9) 100%);
+}
+
+/* top bar: leave the center free for the dynamic island */
+.lyr__top {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 22px;
+  flex: none;
+  /* 平时收起来，只留上缘一条热区（逻辑在 lyrics-view.js 里）：
+     鼠标贴上来才浮出，移开 900ms 后淡走。只动 opacity / transform，
+     不占不还布局，歌词不会跟着上下跳。 */
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+  transition: opacity 200ms var(--ease-out), transform 240ms var(--ease-soft);
+}
+
+.lyr.is-chrome .lyr__top {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* 全屏时主界面右下角那枚「退出全屏」会被歌词层盖住，改用顶栏里那枚 */
+body.lyr-open .full-exit {
+  display: none;
+}
+.lyr__top-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* 样式选择：平时只显示当前这一个，点开才展开列表 */
+.lyr__styles {
+  position: relative;
+}
+.lyr__style-cur {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px 0 14px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--tx-1);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--glass-line);
+  backdrop-filter: blur(20px);
+  transition: background var(--dur-2) var(--ease-out);
+}
+.lyr__style-cur:hover {
+  background: rgba(255, 255, 255, 0.11);
+}
+.lyr__style-cur .ic {
+  width: 11px;
+  height: 11px;
+  opacity: 0.5;
+  transition: rotate var(--dur-2) var(--ease-out);
+}
+.lyr__styles.is-open .lyr__style-cur .ic {
+  rotate: 180deg;
+}
+
+.lyr__style-menu {
+  display: none;
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  min-width: 118px;
+  padding: 5px;
+  border-radius: 15px;
+  background: rgba(14, 14, 20, 0.92);
+  border: 1px solid var(--glass-line);
+  backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: 0 22px 46px -20px rgba(0, 0, 0, 0.85);
+  z-index: 8;
+}
+html[data-theme="light"] .lyr__style-menu {
+  background: rgba(255, 255, 255, 0.94);
+}
+.lyr__styles.is-open .lyr__style-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: style-menu-in 160ms var(--ease-out) both;
+}
+@keyframes style-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.lyr__style-item {
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 9px;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--tx-2);
+  transition: background var(--dur-1), color var(--dur-1);
+}
+.lyr__style-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tx-1);
+}
+.lyr__style-item.is-active {
+  color: var(--accent-ink);
+  background: var(--accent);
+  font-weight: 600;
+}
+
+.lyr__body {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 40px;
+  flex: 1;
+  min-height: 0;
+  padding: 0 46px 34px;
+}
+
+/* ---------- stage ---------- */
+.lyr__stage {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  mask-image: linear-gradient(180deg, transparent 0%, #000 14%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 14%, #000 82%, transparent 100%);
+}
+
+/* 当前句的锚点：0.5 会让歌词整体压在画面下半部（当前句刚好在中线，
+   下面的句子全被切掉，上面一片空），读起来很别扭。0.38 更接近
+   人眼在屏幕上的落点，上面留白、下面还看得见三到四句。 */
+.lyr__stage {
+  --lyr-anchor: 0.38;
+}
+
+/* 各版式的落点：影院/提词/瀑布/词云 都落在垂直中央，
+   只有经典偏上一点（它带右侧面板，重心本来就在上半区）。 */
+.lyr__stage[data-style="cinema"] {
+  --lyr-anchor: 0.5;
+}
+.lyr__stage[data-style="tele"] {
+  --lyr-anchor: 0.5;
+}
+.lyr__stage[data-style="cascade"] {
+  --lyr-anchor: 0.5;
+}
+.lyr__stage[data-style="cloud"] {
+  --lyr-anchor: 0.5;
+}
+
+/* 歌曲开头还没有「已唱过」的句子，整块会显得头重脚轻，往下压一点 */
+.lyr__stage[data-style="classic"].is-intro {
+  --lyr-anchor: 0.46;
+}
+
+.lyr__scroller {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(var(--lyr-anchor, 0.38) * 100%);
+  will-change: transform;
+  transition: transform var(--dur-4) var(--ease-soft);
+}
+
+.lyr-line {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 0;
+  max-width: 780px;
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    filter var(--dur-3) var(--ease-out),
+    transform var(--dur-4) var(--ease-spring);
+  transform-origin: left center;
+}
+
+.lyr-line__main {
+  font-family: var(--font-lyric);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.34;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.52);
+  transition:
+    font-size var(--dur-4) var(--ease-spring),
+    color var(--dur-3) var(--ease-out),
+    opacity var(--dur-3);
+  word-break: break-word;
+  /* 断行时别把最后一个词（比如 "ears"）单独甩到下一行 */
+  text-wrap: pretty;
+}
+html[data-theme="light"] .lyr-line__main {
+  color: rgba(18, 21, 31, 0.48);
+}
+
+.lyr-line__sub {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--tx-4);
+  opacity: 0.7;
+  transition: opacity var(--dur-3), font-size var(--dur-4) var(--ease-spring);
+}
+
+/* dim states */
+.lyr-line[data-state="future"] {
+  opacity: 0.55;
+}
+.lyr-line[data-state="past"] {
+  opacity: 0.62;
+}
+
+.lyr-line[data-state="current"] {
+  opacity: 1;
+}
+.lyr-line[data-state="current"] .lyr-line__main {
+  font-size: 44px;
+  color: var(--tx-1);
+  text-shadow: 0 0 42px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+.lyr-line[data-state="current"] .lyr-line__sub {
+  font-size: 17px;
+  color: var(--tx-2);
+  opacity: 1;
+}
+
+/* ---------- word-level fill ---------- */
+.lyr-w {
+  display: inline-block;
+  white-space: pre;
+  background-image: linear-gradient(
+    92deg,
+    var(--fill-color, #fff) 0%,
+    var(--fill-color, #fff) calc(var(--p, 0) * 100%),
+    var(--base-color, rgba(255, 255, 255, 0.26)) calc(var(--p, 0) * 100%),
+    var(--base-color, rgba(255, 255, 255, 0.26)) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  transition: background-image 90ms linear;
+  position: relative;
+}
+
+.lyr-line[data-state="current"] .lyr-w {
+  --fill-color: #fff;
+  --base-color: rgba(255, 255, 255, 0.24);
+}
+html[data-theme="light"] .lyr-line[data-state="current"] .lyr-w {
+  --fill-color: #12151f;
+  --base-color: rgba(18, 21, 31, 0.22);
+}
+
+/* active glyph glow: applied to the in-flight word only */
+.lyr-w.is-singing {
+  filter: drop-shadow(0 0 16px color-mix(in srgb, var(--accent) 62%, transparent));
+}
+
+/* karaoke sweep highlight on top of filled text */
+.lyr-w.is-singing::after {
+  content: attr(data-ch);
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  background-image: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.85) 50%, transparent 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  opacity: calc(var(--p, 0) * 0.55);
+  pointer-events: none;
+}
+
+/* ---------- translation sub-line word fill ---------- */
+.lyr-line__sub .lyr-w {
+  --fill-color: color-mix(in srgb, var(--accent) 55%, white);
+  --base-color: rgba(255, 255, 255, 0.2);
+}
+
+/* ---------- waveform seek ---------- */
+
+.wave {
+  position: relative;
+  width: 100%;
+  height: 46px;
+  cursor: pointer;
+  touch-action: none;
+}
+.wave__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+.wave__canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 10px;
+}
+.wave__tip {
+  position: absolute;
+  top: -22px;
+  translate: -50% 0;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: rgba(12, 12, 18, 0.88);
+  border: 1px solid var(--glass-line);
+  color: var(--tx-1);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+  backdrop-filter: blur(10px);
+}
+.wave__tip[hidden] {
+  display: none;
+}
+html[data-theme="light"] .wave__tip {
+  background: rgba(255, 255, 255, 0.92);
+  color: #12151f;
+}
+
+/* ============================================================
+   STYLE: classic — 左对齐的歌词内页，当前句左侧起一道短竖
+   ============================================================ */
+.lyr__stage[data-style="classic"] .lyr-line {
+  position: relative;
+  max-width: 720px;
+  padding: 10px 0 10px 24px;
+}
+.lyr__stage[data-style="classic"] .lyr-line::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 22px;
+  width: 2px;
+  height: 1.9em;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  scale: 1 0.2;
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    scale var(--dur-4) var(--ease-spring);
+}
+.lyr__stage[data-style="classic"] .lyr-line[data-state="current"]::before {
+  opacity: 1;
+  scale: 1 1;
+}
+.lyr__stage[data-style="classic"] .lyr-line__main {
+  font-size: 27px;
+  font-weight: 600;
+  line-height: 1.42;
+  letter-spacing: -0.005em;
+}
+.lyr__stage[data-style="classic"] .lyr-line[data-state="current"] .lyr-line__main {
+  font-size: 44px;
+  font-weight: 750;
+  line-height: 1.3;
+}
+.lyr__stage[data-style="classic"] .lyr-line[data-state="future"] {
+  opacity: 0.42;
+}
+
+/* ============================================================
+   STYLE: cinema — 衬线小写、整行居中，非当前句虚化成底片
+   ============================================================ */
+.lyr__stage[data-style="cinema"] .lyr-line {
+  align-items: center;
+  text-align: center;
+  max-width: 940px;
+  margin: 0 auto;
+  padding: 15px 0;
+  transform-origin: center center;
+}
+.lyr__stage[data-style="cinema"] .lyr-line__main {
+  font-family: var(--font-serif);
+  font-size: clamp(22px, 2.1vw, 30px);
+  font-weight: 700;
+  line-height: 1.34;
+  letter-spacing: 0.01em;
+  text-transform: lowercase;
+  color: rgba(255, 255, 255, 0.42);
+}
+.lyr__stage[data-style="cinema"] .lyr-line__sub {
+  font-size: 13.5px;
+  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.42);
+}
+.lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-line__main {
+  font-size: clamp(34px, 4.4vw, 62px);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.005em;
+  color: #fff;
+  text-shadow: 0 14px 48px rgba(0, 0, 0, 0.42);
+}
+.lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-line__sub {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.62);
+}
+.lyr__stage[data-style="cinema"] .lyr-line[data-state="past"],
+.lyr__stage[data-style="cinema"] .lyr-line[data-state="future"] {
+  opacity: 0.17;
+  filter: blur(3.4px);
+}
+/* 这一版是「字幕」不是卡拉OK：整句同色，逐字填涂会读成半句话 */
+.lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-w {
+  --fill-color: #fff;
+  --base-color: #fff;
+}
+html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-w {
+  --fill-color: #12151f;
+  --base-color: #12151f;
+}
+.lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-w.is-singing::after {
+  opacity: 0;
+}
+/* 这一版就是靠封面糊成的色块当舞台，压暗一点、饱和一点 */
+#lyr[data-style="cinema"] .lyr__bg {
+  filter: blur(56px) saturate(210%) brightness(0.66);
+}
+#lyr[data-style="cinema"] .lyr__veil {
+  background:
+    radial-gradient(88% 66% at 50% 42%, rgba(6, 6, 10, 0.16) 0%, rgba(6, 6, 10, 0.52) 100%),
+    linear-gradient(180deg, rgba(6, 6, 10, 0.16) 0%, rgba(6, 6, 10, 0.62) 100%);
+}
+html[data-theme="light"] #lyr[data-style="cinema"] .lyr__veil {
+  background:
+    radial-gradient(88% 66% at 50% 42%, rgba(250, 250, 253, 0.2) 0%, rgba(250, 250, 253, 0.56) 100%),
+    linear-gradient(180deg, rgba(250, 250, 253, 0.22) 0%, rgba(250, 250, 253, 0.7) 100%);
+}
+html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-line__main {
+  color: #12151f;
+  text-shadow: 0 12px 40px rgba(0, 0, 0, 0.14);
+}
+html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line__main {
+  color: rgba(18, 21, 31, 0.38);
+}
+
+/* ============================================================
+   STYLE: tele — 提词器：只留当前句和下一句，其余不占位
+   ============================================================ */
+.lyr__stage[data-style="tele"] .lyr-line:not([data-state="current"]):not(.is-next) {
+  display: none;
+}
+.lyr__stage[data-style="tele"] .lyr-line {
+  /* 提词是「一句大字」，重心要落在屏幕正中，所以整块居中 + 文字居中。
+     只留两行，靠字号落差和入场的「聚焦浮现」出效果，不做左右错位。
+     宽度给得比别的版式宽：长句要靠 JS 缩字号塞进一行，容器越宽字越大 */
+  align-items: center;
+  text-align: center;
+  margin-inline: auto;
+  max-width: min(1160px, calc(100% - 96px));
+  padding: 16px 0;
+  position: relative;
+}
+.lyr__stage[data-style="tele"] .lyr-line[data-state="current"] {
+  animation: tele-in var(--dur-3) var(--ease-out) both;
+}
+/* 换句时从下往上擦出来 + 由虚到实，像镜头对焦，比单纯淡入有存在感 */
+@keyframes tele-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.97);
+    filter: blur(8px);
+    clip-path: inset(0 0 100% 0);
+  }
+  60% {
+    opacity: 1;
+    filter: blur(0);
+    clip-path: inset(0 0 0 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+    clip-path: inset(0 0 0 0);
+  }
+}
+.lyr__stage[data-style="tele"] .lyr-line[data-state="current"] .lyr-line__main {
+  font-size: clamp(44px, 5.9vw, 92px);
+  font-weight: 850;
+  line-height: 1.12;
+  letter-spacing: -0.028em;
+  /* 一句必须是一行：长句由 JS 按容器宽反算字号（fitTeleLine），
+     折成两段在提词版式里非常难看，换句时行高还会跟着跳 */
+  white-space: nowrap;
+  /* 大字自带主色光晕，像灯牌亮着 */
+  text-shadow:
+    0 0 28px color-mix(in srgb, var(--accent) 42%, transparent),
+    0 0 70px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+/* 大字底下一条光带，随呼吸伸缩：提词只有两行，画面容易空，
+   这条线给它一个「落地」的承托 */
+@keyframes tele-underline {
+  0%,
+  100% {
+    scale: 0.82 1;
+    opacity: 0.55;
+  }
+  50% {
+    scale: 1 1;
+    opacity: 1;
+  }
+}
+.lyr__stage[data-style="tele"] .lyr-line[data-state="current"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  translate: -50% 0;
+  width: min(460px, 72%);
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 55%, transparent);
+  animation: tele-underline 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+.lyr__stage[data-style="tele"] .lyr-line.is-next .lyr-line__main {
+  font-size: clamp(18px, 1.9vw, 25px);
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.42);
+  letter-spacing: 0;
+}
+.lyr__stage[data-style="tele"] .lyr-line.is-next .lyr-line__sub {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.26);
+}
+
+/* ============================================================
+   STYLE: cascade — 带时间码的左侧轨道，小字密排
+   ============================================================ */
+.lyr__stage[data-style="cascade"] .lyr__scroller {
+  /* 720 的列宽在宽屏上靠左会很偏，用内边距把它推到中间；
+     下面的轨道线用同一个算式跟过去，不然轴会留在原地 */
+  --cascade-w: 800px;
+  padding-inline: max(0px, calc((100% - var(--cascade-w)) / 2));
+}
+.lyr__stage[data-style="cascade"] .lyr__scroller::before {
+  content: "";
+  position: absolute;
+  left: calc(max(0px, (100% - 800px) / 2) + 66px);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    rgba(255, 255, 255, 0.13) 6%,
+    rgba(255, 255, 255, 0.13) 94%,
+    transparent
+  );
+}
+.lyr__stage[data-style="cascade"] .lyr-line {
+  position: relative;
+  display: grid;
+  /* 左时间码之外再留一个等宽的空列：不然文字整体会被左边的 72px 顶偏 */
+  grid-template-columns: 52px minmax(0, 1fr) 52px;
+  column-gap: 20px;
+  align-items: start;
+  padding: 7px 0;
+  max-width: 800px;
+  border-radius: 0 10px 10px 0;
+  transition:
+    background var(--dur-3) var(--ease-out),
+    opacity var(--dur-3) var(--ease-out);
+}
+.lyr__stage[data-style="cascade"] .lyr-line::before {
+  content: attr(data-time);
+  grid-column: 1;
+  grid-row: 1;
+  padding-top: 5px;
+  font-family: var(--font-num);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  text-align: right;
+  color: rgba(255, 255, 255, 0.34);
+  transition: color var(--dur-3) var(--ease-out);
+}
+.lyr__stage[data-style="cascade"] .lyr-line__main {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: 19px;
+  font-weight: 550;
+  line-height: 1.45;
+  letter-spacing: 0;
+}
+.lyr__stage[data-style="cascade"] .lyr-line__sub {
+  grid-column: 2;
+  grid-row: 2;
+  margin-top: 3px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+/* 瀑布的特色是时间码轨道，加强就加在轨道上，不是把行左右错开：
+   1) 轨道上跑一颗光点，像数据顺着水流下去；
+   2) 当前行的竖条呼吸，背景有一道横向扫光掠过 */
+@keyframes cascade-drop {
+  0% {
+    top: -2%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    top: 102%;
+    opacity: 0;
+  }
+}
+.lyr__stage[data-style="cascade"] .lyr__scroller::after {
+  content: "";
+  position: absolute;
+  left: calc(max(0px, (100% - 800px) / 2) + 62px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  /* 光晕收着点：轨道左边 4px 就是时间码，散太开会糊住读数 */
+  box-shadow:
+    0 0 10px 2px color-mix(in srgb, var(--accent) 60%, transparent),
+    0 0 20px 4px color-mix(in srgb, var(--accent) 20%, transparent);
+  animation: cascade-drop 4.2s linear infinite;
+  pointer-events: none;
+}
+@keyframes cascade-pulse {
+  0%,
+  100% {
+    opacity: 0.78;
+    box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 70%, transparent);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 26px 3px color-mix(in srgb, var(--accent) 88%, transparent);
+  }
+}
+@keyframes cascade-sweep {
+  0% {
+    background-position:
+      -60% 0,
+      0 0;
+  }
+  100% {
+    background-position:
+      160% 0,
+      0 0;
+  }
+}
+/* 当前行背景：底噪渐变 + 一道扫光，竖条同步呼吸 */
+.lyr__stage[data-style="cascade"] .lyr-line[data-state="current"] {
+  background:
+    linear-gradient(
+      100deg,
+      transparent 38%,
+      color-mix(in srgb, var(--accent) 30%, transparent) 50%,
+      transparent 62%
+    ),
+    linear-gradient(90deg, color-mix(in srgb, var(--accent) 16%, transparent), transparent 74%);
+  background-size:
+    220% 100%,
+    100% 100%;
+  background-repeat: no-repeat;
+  animation: cascade-sweep 3.6s linear infinite;
+}
+.lyr__stage[data-style="cascade"] .lyr-line[data-state="current"]::before {
+  color: var(--accent);
+}
+.lyr__stage[data-style="cascade"] .lyr-line[data-state="current"]::after {
+  content: "";
+  position: absolute;
+  left: 64px;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 70%, transparent);
+  animation: cascade-pulse 1.9s ease-in-out infinite;
+}
+.lyr__stage[data-style="cascade"] .lyr-line[data-state="current"] .lyr-line__main {
+  font-size: 25px;
+  font-weight: 700;
+}
+.lyr__stage[data-style="cascade"] .lyr-line[data-state="past"] {
+  opacity: 0.55;
+}
+.lyr__stage[data-style="cascade"] .lyr-line[data-state="future"] {
+  opacity: 0.34;
+}
+
+/* 浅色主题下这些写死的白字要换回深色，否则等于消失 */
+html[data-theme="light"] .lyr__stage[data-style="tele"] .lyr-line.is-next .lyr-line__main {
+  color: rgba(18, 21, 31, 0.46);
+}
+html[data-theme="light"] .lyr__stage[data-style="tele"] .lyr-line.is-next .lyr-line__sub {
+  color: rgba(18, 21, 31, 0.3);
+}
+html[data-theme="light"] .lyr__stage[data-style="cascade"] .lyr-line::before {
+  color: rgba(18, 21, 31, 0.36);
+}
+html[data-theme="light"] .lyr__stage[data-style="cascade"] .lyr__scroller::before {
+  background: linear-gradient(
+    180deg,
+    transparent,
+    rgba(18, 21, 31, 0.14) 6%,
+    rgba(18, 21, 31, 0.14) 94%,
+    transparent
+  );
+}
+
+/* ============================================================
+   STYLE: cloud — scattered word cloud, no strict rows
+   ============================================================ */
+.lyr__stage[data-style="cloud"] .lyr-line__main {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  transform-origin: center;
+  transition: transform 380ms var(--ease-soft);
+}
+/* 当前句放大用 scale，不去改 font-size：
+   改字号会改变整行行高，后面每一行都跟着位移，紧接着滚动又按新高度重新定位，
+   两件事叠在一起就是切换时那一下卡顿 */
+.lyr__stage[data-style="cloud"] .lyr-line[data-state="current"] .lyr-line__main {
+  transform: scale(1.9);
+}
+.lyr__stage[data-style="cloud"] .lyr-line {
+  /* 词云靠左右散点出感觉，不再用 padding-left 制造错位 */
+  align-items: center;
+  text-align: center;
+  margin-inline: auto;
+  /* 1 - 160px：给 ±70 的散点留出两侧余量，窄窗口长句也不会被舞台裁掉 */
+  max-width: min(900px, calc(100% - 160px));
+  transform-origin: center;
+  /* translate 也要过渡：当前句回到自己的散点位置时是「瞬移」的，
+     那一下比滚动本身跳得还明显 */
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    filter var(--dur-3) var(--ease-out),
+    transform var(--dur-4) var(--ease-spring),
+    translate var(--dur-4) var(--ease-soft);
+}
+.lyr__stage[data-style="cloud"] .lyr-line[data-state="future"] {
+  opacity: 0.44;
+  transform: scale(0.96);
+}
+.lyr__stage[data-style="cloud"] .lyr-line[data-state="past"] {
+  opacity: 0.48;
+  transform: scale(0.98);
+}
+/* 八行一循环的横向散点：原来是 ±14/16px，看着还是齐的；
+   现在最大到 70px，长句靠 900px 的容器宽兜住，短句才显得散。
+   当前行留在正中，它是视觉锚点，不能跟着飘 */
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 1) {
+  translate: -58px 0;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 2) {
+  translate: 42px 0;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 3) {
+  translate: -26px 0;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 4) {
+  translate: 66px 0;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 5) {
+  translate: -44px 0;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 6) {
+  translate: 20px 0;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 7) {
+  translate: -70px 0;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 8) {
+  translate: 52px 0;
+}
+/* 放在散点规则之后：同特异度，后写的赢 */
+.lyr__stage[data-style="cloud"] .lyr-line[data-state="current"] {
+  translate: 0 0;
+}
+
+/* 影院：两侧声波，真的在动。
+   左边一块暗圆盘（唱片边缘投在墙上），右边只留一层极淡的底纹；
+   波纹用独立的 .lyr__wave 元素：每 7.8 秒从盘心荡开一圈，
+   scale 0.06 -> 1.02、透明度同步归零 —— 环比“整层静态同心渐变慢慢放大”更像声波，
+   因为环是主动往外走出去的，不是把一张图放大了。
+   画在 .lyr__veil 而不是 .lyr__stage：舞台有 inner padding + overflow:hidden，
+   圆会被裁出一条竖直硬边。 */
+#lyr[data-style="cinema"] .lyr__veil::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: -76vh;
+  width: 104vh;
+  height: 104vh;
+  translate: 0 -50%;
+  border-radius: 50%;
+  background: rgba(8, 6, 12, 0.42);
+  box-shadow: inset 0 0 170px 24px rgba(0, 0, 0, 0.34);
+  mask-image: radial-gradient(closest-side, #000 0%, #000 72%, transparent 98%);
+  -webkit-mask-image: radial-gradient(closest-side, #000 0%, #000 72%, transparent 98%);
+  pointer-events: none;
+}
+/* 右：只有很淡的底纹，别让两边对称成一对音箱 */
+#lyr[data-style="cinema"] .lyr__veil::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -76vh;
+  width: 104vh;
+  height: 104vh;
+  translate: 0 -50%;
+  border-radius: 50%;
+  background-image: repeating-radial-gradient(
+    circle at 50% 50%,
+    rgba(255, 255, 255, 0.075) 0px,
+    rgba(255, 255, 255, 0.03) 9px,
+    rgba(255, 255, 255, 0) 30px,
+    rgba(255, 255, 255, 0) 64px
+  );
+  filter: blur(5px);
+  mask-image: radial-gradient(closest-side, #000 0%, #000 70%, transparent 98%);
+  -webkit-mask-image: radial-gradient(closest-side, #000 0%, #000 70%, transparent 98%);
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* 扩散的环：用径向渐变把环画在圆的边缘上（7px 羽化），
+   缩放时浏览器就是把这一层位图放大，天然带一点模糊，不需要额外 filter。 */
+.lyr__wave {
+  display: none;
+}
+#lyr[data-style="cinema"] .lyr__wave {
+  display: block;
+  position: absolute;
+  top: 50%;
+  width: 104vh;
+  height: 104vh;
+  translate: 0 -50%;
+  border-radius: 50%;
+  background-image: radial-gradient(
+    closest-side,
+    rgba(255, 255, 255, 0) calc(100% - 16px),
+    rgba(255, 255, 255, 0.085) calc(100% - 8px),
+    rgba(255, 255, 255, 0.21) calc(100% - 3px),
+    rgba(255, 255, 255, 0) 100%
+  );
+  opacity: 0;
+  pointer-events: none;
+  animation: lyr-sonar 6s linear infinite;
+  will-change: transform, opacity;
+}
+#lyr[data-style="cinema"] .lyr__wave--l {
+  left: -76vh;
+}
+#lyr[data-style="cinema"] .lyr__wave--r {
+  right: -76vh;
+}
+/* 左右相位错开，避免同一瞬间两边一起闪：左 0/1.5/3/4.5，右 0.75 起 */
+#lyr[data-style="cinema"] .lyr__wave:nth-child(1) { animation-delay: 0s; }
+#lyr[data-style="cinema"] .lyr__wave:nth-child(2) { animation-delay: -1.5s; }
+#lyr[data-style="cinema"] .lyr__wave:nth-child(3) { animation-delay: -3s; }
+#lyr[data-style="cinema"] .lyr__wave:nth-child(4) { animation-delay: -4.5s; }
+#lyr[data-style="cinema"] .lyr__wave:nth-child(5) { animation-delay: -0.75s; }
+#lyr[data-style="cinema"] .lyr__wave:nth-child(6) { animation-delay: -2.25s; }
+#lyr[data-style="cinema"] .lyr__wave:nth-child(7) { animation-delay: -3.75s; }
+#lyr[data-style="cinema"] .lyr__wave:nth-child(8) { animation-delay: -5.25s; }
+
+html[data-theme="light"] #lyr[data-style="cinema"] .lyr__veil::after {
+  background-image: repeating-radial-gradient(
+    circle at 50% 50%,
+    rgba(18, 21, 31, 0.05) 0px,
+    rgba(18, 21, 31, 0.02) 9px,
+    rgba(18, 21, 31, 0) 30px,
+    rgba(18, 21, 31, 0) 64px
+  );
+}
+html[data-theme="light"] #lyr[data-style="cinema"] .lyr__veil::before {
+  background: rgba(255, 255, 255, 0.26);
+  box-shadow: inset 0 0 170px 24px rgba(255, 255, 255, 0.42);
+}
+html[data-theme="light"] #lyr[data-style="cinema"] .lyr__wave {
+  background-image: radial-gradient(
+    closest-side,
+    rgba(18, 21, 31, 0) calc(100% - 16px),
+    rgba(18, 21, 31, 0.07) calc(100% - 8px),
+    rgba(18, 21, 31, 0.17) calc(100% - 3px),
+    rgba(18, 21, 31, 0) 100%
+  );
+}
+
+@keyframes lyr-sonar {
+  0% {
+    scale: 0.08;
+    opacity: 0;
+  }
+  7% {
+    opacity: 0.9;
+  }
+  55% {
+    opacity: 0.38;
+  }
+  100% {
+    scale: 1.02;
+    opacity: 0;
+  }
+}
+
+/* 关了动效就退回静态环，别留一片空白 */
+@media (prefers-reduced-motion: reduce) {
+  #lyr[data-style="cinema"] .lyr__wave {
+    display: none;
+  }
+  #lyr[data-style="cinema"] .lyr__veil::before {
+    background-image: repeating-radial-gradient(
+      circle at 50% 50%,
+      rgba(255, 255, 255, 0.095) 0px,
+      rgba(255, 255, 255, 0.05) 8px,
+      rgba(255, 255, 255, 0) 30px,
+      rgba(255, 255, 255, 0) 62px
+    );
+    filter: blur(4px);
+  }
+}
+
+/* ============================================================
+   per-style chrome
+   经典保留右侧面板；其余四个用底部细进度 + 迷你控件，
+   影院连控件都藏起来，鼠标压到屏幕下缘才浮出来。
+   ============================================================ */
+
+.lyr__rail {
+  display: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 16px;
+  z-index: 4;
+  cursor: pointer;
+}
+.lyr__rail::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  transition: height var(--dur-2) var(--ease-out);
+}
+.lyr__rail i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 0;
+  background: var(--accent);
+  box-shadow: 0 0 14px -2px color-mix(in srgb, var(--accent) 90%, transparent);
+  transition: width 0.2s linear, height var(--dur-2) var(--ease-out);
+}
+.lyr__rail:hover::before,
+.lyr__rail:hover i {
+  height: 4px;
+}
+html[data-theme="light"] .lyr__rail::before {
+  background: rgba(18, 21, 31, 0.12);
+}
+
+.lyr__transport {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: 26px;
+  translate: -50% 0;
+  z-index: 4;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px 5px 6px;
+  border-radius: var(--r-pill);
+  background: rgba(12, 12, 18, 0.5);
+  border: 1px solid var(--glass-line);
+  backdrop-filter: blur(22px) saturate(150%);
+  transition: opacity var(--dur-3) var(--ease-out);
+}
+.lyr__transport-time {
+  margin-left: 8px;
+  padding-left: 10px;
+  border-left: 1px solid var(--glass-line);
+  font-size: 11px;
+  color: var(--tx-3);
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.lyr__transport-time em {
+  margin: 0 4px;
+  font-style: normal;
+  opacity: 0.45;
+}
+
+/* 只有经典用右侧面板 */
+#lyr[data-style="cinema"] .lyr__side,
+#lyr[data-style="tele"] .lyr__side,
+#lyr[data-style="cascade"] .lyr__side,
+#lyr[data-style="cloud"] .lyr__side {
+  display: none;
+}
+#lyr[data-style="cinema"] .lyr__body,
+#lyr[data-style="tele"] .lyr__body,
+#lyr[data-style="cascade"] .lyr__body,
+#lyr[data-style="cloud"] .lyr__body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#lyr[data-style="cinema"] .lyr__rail,
+#lyr[data-style="tele"] .lyr__rail,
+#lyr[data-style="cascade"] .lyr__rail,
+#lyr[data-style="cloud"] .lyr__rail {
+  display: block;
+}
+#lyr[data-style="cinema"] .lyr__transport,
+#lyr[data-style="tele"] .lyr__transport,
+#lyr[data-style="cascade"] .lyr__transport,
+#lyr[data-style="cloud"] .lyr__transport {
+  display: flex;
+}
+
+/* 影院：默认干净，鼠标靠近下缘才给控件 */
+#lyr[data-style="cinema"] .lyr__transport,
+#lyr[data-style="tele"] .lyr__transport,
+#lyr[data-style="cascade"] .lyr__transport,
+#lyr[data-style="cloud"] .lyr__transport {
+  /* 和顶部工具条同一套观感：平时藏起来，鼠标贴到底边才浮出，移开一会儿再收 */
+  opacity: 0;
+  pointer-events: none;
+}
+#lyr[data-style="cinema"].is-hover-foot .lyr__transport,
+#lyr[data-style="tele"].is-hover-foot .lyr__transport,
+#lyr[data-style="cascade"].is-hover-foot .lyr__transport,
+#lyr[data-style="cloud"].is-hover-foot .lyr__transport {
+  opacity: 1;
+  pointer-events: auto;
+}
+#lyr[data-style="tele"].is-hover-foot .lyr__transport:hover,
+#lyr[data-style="cascade"].is-hover-foot .lyr__transport:hover,
+#lyr[data-style="cloud"].is-hover-foot .lyr__transport:hover,
+#lyr[data-style="cinema"].is-hover-foot .lyr__transport:hover {
+  opacity: 1;
+}
+html[data-theme="light"] .lyr__transport {
+  background: rgba(255, 255, 255, 0.62);
+}
+
+/* ============================================================
+   side panel
+   ============================================================ */
+.lyr__side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding-bottom: 20px;
+}
+.lyr__cover {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: var(--r-lg);
+  object-fit: cover;
+  box-shadow: 0 34px 80px -24px rgba(0, 0, 0, 0.9), inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  background: var(--glass-1);
+  transition: transform var(--dur-4) var(--ease-spring);
+}
+/* no artwork: app mark over a tinted plate */
+.lyr__cover:not([src]) {
+  background:
+    url("../assets/logo.png") center 42% / 46% no-repeat,
+    radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--accent) 34%, transparent) 0%, transparent 62%),
+    radial-gradient(circle at 72% 78%, color-mix(in srgb, var(--accent-2) 26%, transparent) 0%, transparent 60%),
+    linear-gradient(155deg, var(--glass-2), var(--glass-1));
+  box-shadow: inset 0 0 0 1px var(--glass-line), 0 30px 70px -28px rgba(0, 0, 0, 0.8);
+}
+body.is-playing .lyr__cover {
+  animation: cover-breathe 7s var(--ease-liquid) infinite alternate;
+}
+@keyframes cover-breathe {
+  from { transform: scale(1) rotate(0deg); }
+  to { transform: scale(1.035) rotate(0.6deg); }
+}
+
+.lyr__meta {
+  text-align: center;
+  width: 100%;
+}
+.lyr__title {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+.lyr__artist {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--tx-2);
+  margin-top: 6px;
+}
+
+/* 专辑 / 作词 / 作曲 / 音质 / 音源 / 语言 —— 带标签，避免认错 */
+.lyr__facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 10px;
+  row-gap: 5px;
+  margin-top: 13px;
+  width: 100%;
+  text-align: left;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.lyr__facts:empty {
+  display: none;
+}
+.lyr-fact__k {
+  color: var(--tx-4);
+  text-align: right;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}
+.lyr-fact__v {
+  color: var(--tx-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lyr-fact__v[data-kind="quality"] {
+  color: var(--accent-2);
+  font-variant-numeric: tabular-nums;
+}
+.lyr-fact__v[data-kind="lossless"] {
+  color: #ffc76b;
+  font-variant-numeric: tabular-nums;
+}
+
+.lyr__controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lyr__progress {
+  width: 100%;
+}
+.lyr__times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--tx-4);
+  margin-top: 7px;
+}
+
+/* no-lyrics fallback */
+.lyr__none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 12px;
+  color: var(--tx-3);
+  font-size: 13px;
+  text-align: center;
+}
+.lyr__none strong {
+  font-size: 15px;
+  color: var(--tx-2);
+  font-weight: 550;
+}
+
+@media (max-width: 1080px) {
+  .lyr__body {
+    grid-template-columns: 1fr;
+    padding: 0 30px 26px;
+  }
+  .lyr__side {
+    display: none;
+  }
+}
+
+/* ============================================================
+   自定义歌词背景（本地图片/视频、壁纸引擎视频壁纸）
+   放在文件末尾：和 `#lyr[data-style="x"] .lyr__veil` 同权重，
+   靠顺序盖过各版式的深遮罩，否则视频会被一键压黑。
+   ============================================================ */
+
+.lyr__media {
+  display: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+#lyr.has-media .lyr__media {
+  display: block;
+}
+#lyr.has-media .lyr__bg {
+  display: none;
+}
+
+.lyr__media .bg-el {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+/* 静态图给一点极慢的推拉，不至于像一张贴纸 */
+#lyr.has-media img.bg-el {
+  animation: media-drift 44s ease-in-out infinite alternate;
+}
+@keyframes media-drift {
+  from {
+    transform: scale(1.02);
+  }
+  to {
+    transform: scale(1.1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #lyr.has-media img.bg-el {
+    animation: none;
+    transform: scale(1.02);
+  }
+}
+
+/* 有自定义背景时，遮罩只压一层薄的，保证字看得清又不把画面压死 */
+#lyr.has-media .lyr__veil {
+  background:
+    radial-gradient(88% 66% at 50% 44%, rgba(6, 6, 10, 0.1) 0%, rgba(6, 6, 10, 0.44) 100%),
+    linear-gradient(180deg, rgba(6, 6, 10, 0.42) 0%, rgba(6, 6, 10, 0.58) 100%);
+}
+html[data-theme="light"] #lyr.has-media .lyr__veil {
+  background:
+    radial-gradient(88% 66% at 50% 44%, rgba(250, 250, 253, 0.14) 0%, rgba(250, 250, 253, 0.5) 100%),
+    linear-gradient(180deg, rgba(250, 250, 253, 0.46) 0%, rgba(250, 250, 253, 0.62) 100%);
+}
+
+/* 视频/照片背景经常有很亮的区域（天空、逆光），给正文补一层软投影才读得清 */
+#lyr.has-media .lyr-line__main {
+  text-shadow: 0 2px 20px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.38);
+}
+#lyr.has-media .lyr-line__sub {
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
+}
+html[data-theme="light"] #lyr.has-media .lyr-line__main {
+  text-shadow: 0 1px 14px rgba(255, 255, 255, 0.6);
+}
+
+/* ---------- 背景选择器 ---------- */
+.lyr__top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lyr__bgpick {
+  position: relative;
+}
+.lyr__bgpick-menu {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 268px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(20, 20, 27, 0.94);
+  border: 1px solid var(--glass-line);
+  box-shadow: 0 24px 48px -22px rgba(0, 0, 0, 0.86);
+  backdrop-filter: blur(24px);
+  z-index: 5;
+}
+.lyr__bgpick.is-open .lyr__bgpick-menu {
+  display: block;
+}
+html[data-theme="light"] .lyr__bgpick-menu {
+  background: rgba(250, 250, 253, 0.96);
+}
+.lyr__bgpick-item {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 10px;
+  text-align: left;
+  color: var(--tx-2);
+  transition: background var(--dur-2) var(--ease-out), color var(--dur-2) var(--ease-out);
+}
+.lyr__bgpick-item + .lyr__bgpick-item {
+  margin-top: 2px;
+}
+.lyr__bgpick-item-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.lyr__bgpick-item small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--tx-4);
+}
+.lyr__bgpick-item:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--tx-1);
+}
+.lyr__bgpick-item.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--tx-1);
+}
+html[data-theme="light"] .lyr__bgpick-item:hover {
+  background: rgba(18, 21, 31, 0.06);
+}
+.lyr__bgpick-note {
+  padding: 7px 10px 3px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--tx-4);
+}
+.lyr__bgpick-note:empty {
+  display: none;
+}
