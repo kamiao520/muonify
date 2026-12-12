@@ -1,6 +1,6 @@
 # Muonify
 
-一个桌面音乐播放器。界面和交互参考了 [MuoniumPlayer](https://github.com/zihe114514/MuoniumPlayer-multiversion)，代码另外写的，不是移植。
+一个桌面音乐播放器。界面和交互参考了 [MuoniumPlayer](https://github.com/zihe114514/MuoniumPlayer-multiversion)。
 
 ## 功能
 
@@ -14,8 +14,12 @@
 
 ## 下载
 
-- 安装包：`Muonify-Setup-<版本>.exe`，装到 `C:\Program Files (x86)\Muonify`
-- 绿色版：`release/Muonify-win32-x64/Muonify.exe`，双击即用
+到 [Releases](https://github.com/kamiao520/muonify-desktop/releases) 下载：
+
+- **安装包**：`Muonify-Setup-<版本>.exe`，装到 `C:\Program Files (x86)\Muonify`
+- **绿色版**：解压后双击 `Muonify.exe`
+
+Releases 里暂时没有安装包时，按下面的「从源码构建」自己打一个。
 
 安装包没有代码签名，SmartScreen 会提示“未知发布者”。这是未签名程序的正常提示，点“更多信息 → 仍要运行”即可。
 
