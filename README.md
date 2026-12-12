@@ -17,7 +17,6 @@
 到 [Releases](https://github.com/kamiao520/muonify-desktop/releases) 下载：
 
 - **安装包**：`Muonify-Setup-<版本>.exe`，装到 `C:\Program Files (x86)\Muonify`
-- **绿色版**：解压后双击 `Muonify.exe`
 
 Releases 里暂时没有安装包时，按下面的「从源码构建」自己打一个。
 
