@@ -1,0 +1,11 @@
+{
+  "name": "muonium-sources",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Muonium 音源插件依赖清单：把本目录的 *.native.cjs 放进 %APPDATA%/Muonium/sources 后，在这里 npm install",
+  "dependencies": {
+    "@yakult-green-tea/qq-music-api": "^3.3.9",
+    "qishui-music-api": "^0.2.2",
+    "qrcode": "^1.5.4"
+  }
+}

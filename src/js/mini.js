@@ -63,7 +63,7 @@
 
     if (!t) {
       el.title.textContent = '未在播放';
-      el.sub.textContent = '在 Muonium 里选一首歌';
+      el.sub.textContent = '在 Muonify 里选一首歌';
       el.art.hidden = true;
       el.ph.hidden = false;
       el.fill.style.width = '0%';

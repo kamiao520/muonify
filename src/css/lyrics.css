@@ -350,6 +350,25 @@ html[data-theme="light"] .lyr-line[data-state="current"] .lyr-w {
   pointer-events: none;
 }
 
+/* ---------- 逐字入场 ----------
+   行一拿到 data-state=current，字按 --i 错峰淡入。
+   这里只做 opacity：「唱到哪个字、哪个字往上跳」由 JS 在 --p 跨过 0 的那一帧
+   用 Web Animations 触发（见 paintWords / _bumpWord）。
+   两套动画如果都写 transform 会抢同一个属性，跳动会被 CSS 覆盖掉，所以入场不碰 transform。 */
+@keyframes lyr-char-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.lyr-line[data-state="current"] .lyr-w {
+  animation: lyr-char-in 300ms ease-out both;
+  animation-delay: calc(min(var(--i, 0), 16) * 12ms);
+}
+
 /* ---------- translation sub-line word fill ---------- */
 .lyr-line__sub .lyr-w {
   --fill-color: color-mix(in srgb, var(--accent) 55%, white);
@@ -472,7 +491,10 @@ html[data-theme="light"] .wave__tip {
   line-height: 1.2;
   letter-spacing: -0.005em;
   color: #fff;
-  text-shadow: 0 14px 48px rgba(0, 0, 0, 0.42);
+  /* 整行点亮：主色底光让「这一行」从模糊的背景里浮出来，不是靠加粗 */
+  text-shadow:
+    0 14px 48px rgba(0, 0, 0, 0.42),
+    0 0 30px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-line__sub {
   font-size: 13px;
@@ -494,6 +516,41 @@ html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line[data-state="
 }
 .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-w.is-singing::after {
   opacity: 0;
+}
+
+/* 影院＝字幕，不逐字上色，所以用「逐行点亮」表达进度：
+   当前行整行由暗转实，底部一道主色光轨从中间展开。
+   字仍逐字弹出，但节奏比别的版式慢半拍，像字幕一行行推上来。 */
+.lyr__stage[data-style="cinema"] .lyr-line {
+  position: relative;
+}
+.lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-w {
+  animation-duration: 380ms;
+  animation-delay: calc(min(var(--i, 0), 14) * 16ms);
+}
+@keyframes cinema-rule {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.22);
+  }
+  100% {
+    opacity: 0.82;
+    transform: scaleX(1);
+  }
+}
+.lyr__stage[data-style="cinema"] .lyr-line[data-state="current"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 66px;
+  margin-left: -33px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  transform-origin: center;
+  animation: cinema-rule 640ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  pointer-events: none;
 }
 /* 这一版就是靠封面糊成的色块当舞台，压暗一点、饱和一点 */
 #lyr[data-style="cinema"] .lyr__bg {
@@ -1413,4 +1470,37 @@ html[data-theme="light"] .lyr__bgpick-item:hover {
 }
 .lyr__bgpick-note:empty {
   display: none;
+}
+
+/* 视频背景本身已经很重，再叠毛玻璃等于把同一帧多模糊一次；
+   视频模式下歌词层的玻璃退回半透明底色，显存和 GPU 时间都能省一截。 */
+#lyr.has-video-bg *,
+#lyr.has-video-bg *::before,
+#lyr.has-video-bg *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* ---------- 各版式的逐字节奏 ----------
+   同一套淡入，靠时长与步进区分气质：提词要快（一句就是一行），
+   瀑布略缓、词云再松一点、影院居中慢半拍。
+   跳动幅度在 JS 的 _bumpWord 里统一，各版式共享。 */
+.lyr__stage[data-style="tele"] .lyr-line[data-state="current"] .lyr-w {
+  animation-duration: 240ms;
+  animation-delay: calc(min(var(--i, 0), 12) * 9ms);
+}
+.lyr__stage[data-style="cascade"] .lyr-line[data-state="current"] .lyr-w {
+  animation-duration: 280ms;
+  animation-delay: calc(min(var(--i, 0), 18) * 11ms);
+}
+.lyr__stage[data-style="cloud"] .lyr-line[data-state="current"] .lyr-w {
+  animation-duration: 320ms;
+  animation-delay: calc(min(var(--i, 0), 16) * 12ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lyr-line[data-state="current"] .lyr-w,
+  .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"]::after {
+    animation: none !important;
+  }
 }

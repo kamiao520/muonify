@@ -1,6 +1,6 @@
 /* 在音源目录里直接跑适配器，验证换 hash 后真实拿到的音质 */
 const path = require('node:path');
-const SRC = require('node:path').join(process.env.APPDATA || '', 'Muonium', 'sources');
+const SRC = require('node:path').join(process.env.APPDATA || '', 'Muonify', 'sources');
 const src = require(path.join(SRC, 'kugou.native.cjs'));
 
 const SONGS = [

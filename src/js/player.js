@@ -50,8 +50,9 @@
         this.gain = this.ctx.createGain();
         this.gain.gain.value = this.muted ? 0 : this.volume;
         this.analyser = this.ctx.createAnalyser();
-        this.analyser.fftSize = 128;
-        this.analyser.smoothingTimeConstant = 0.82;
+        // 512 点：低频分辨率足够做鼓点检测，节奏画面才不会"乱踩"
+        this.analyser.fftSize = 512;
+        this.analyser.smoothingTimeConstant = 0.55;
         this.sourceNode.connect(this.analyser);
         this.analyser.connect(this.gain);
         this.gain.connect(this.ctx.destination);
@@ -70,10 +71,13 @@
           this.current.duration = isFinite(a.duration) ? a.duration : this.current.duration || 0;
         }
         if (this._pendingSeek != null) {
-          try {
-            a.currentTime = Math.min(this._pendingSeek, a.duration - 0.05);
-          } catch {}
+          const want = this._pendingSeek;
           this._pendingSeek = null;
+          // 记录点贴在结尾时从头放，否则会「刚出声就 ended」
+          const tooLate = isFinite(a.duration) && a.duration > 0 && want > a.duration - 3;
+          try {
+            a.currentTime = tooLate ? 0 : Math.min(want, a.duration - 0.05);
+          } catch {}
         }
         MU.bus.emit('player:duration', a.duration || 0);
       });
@@ -185,6 +189,13 @@
       const now = performance.now();
       if (!force && now - this._lastEmit < 60) return;
       this._lastEmit = now;
+      /* 播放中每 20 秒把位置落进 state：只在 play/pause 记录的话，
+         一直播着直接退出，存下的还是开播时那一点，回来等于没续上。
+         5 秒一写等于每分钟 12 次全量序列化 + 原子落盘，没必要。 */
+      if (this.current && this.playing && now - (this._lastPersistAt || 0) > 20000) {
+        this._lastPersistAt = now;
+        this.persistPosition();
+      }
       MU.bus.emit('player:time', {
         current: this.audio.currentTime || 0,
         duration: this.audio.duration || (this.current && this.current.duration) || 0,
@@ -202,10 +213,21 @@
         : list;
       this.index = typeof startIndex === 'number' ? startIndex : -1;
       this._shuffleBag = null;
+      // 没播放过的在线歌没有快照，重启后队列会缩水；整批入队时先存一份
+      if (MU.library && MU.library.rememberRemotes) MU.library.rememberRemotes(this.queue);
       MU.bus.emit('player:queue', this.queue);
+      this.saveQueue();
       if (opts && opts.autoplay && this.index >= 0) {
         this.load(this.queue[this.index], true);
       }
+    }
+
+    /** 队列持久化：只存 id，重启后再用 findTrack 还原。
+        存整对象会把封面/歌词/raw 全写进 state，体积大几十倍。 */
+    saveQueue() {
+      MU.state.queue = this.queue.map((t) => (t && t.id) || '').filter(Boolean);
+      MU.state.queueIndex = this.index;
+      MU.store.save();
     }
 
     enqueueNext(track) {
@@ -217,6 +239,7 @@
         this.queue.splice(this.index + 1, 0, track);
       }
       MU.bus.emit('player:queue', this.queue);
+      this.saveQueue();
       MU.island.notify('已加入下一首播放', 'queue');
     }
 
@@ -224,6 +247,7 @@
       if (!track) return;
       this.queue.push(track);
       MU.bus.emit('player:queue', this.queue);
+      this.saveQueue();
       MU.island.notify('已加入播放队列', 'queue');
     }
 
@@ -238,6 +262,7 @@
         else if (!this.queue.length) this.clear();
       }
       MU.bus.emit('player:queue', this.queue);
+      this.saveQueue();
     }
 
     clear() {
@@ -245,20 +270,23 @@
       this.audio.removeAttribute('src');
       this.audio.load();
       this.current = null;
+      this._loadedId = '';
       this.queue = [];
       this.index = -1;
       MU.bus.emit('player:track', null);
       MU.bus.emit('player:queue', []);
+      this.saveQueue();
     }
 
     /* ---------------- load / play ---------------- */
-    load(track, autoplay) {
+    load(track, autoplay, startAt) {
       if (!track) return;
       // 兜底：直接塞进来的音源条目也转成 track
       if (!track.isRemote && track.sourceId && MU.sources && typeof MU.sources.toTrack === 'function') {
         track = MU.sources.toTrack(track);
       }
       const needsResolve = Boolean(track.isRemote && !track.url);
+      const prev = this.current;
       // 取流要几秒，先把上一首停下来（此时 current 还是旧的，播放进度才存得对）
       if (needsResolve) {
         try {
@@ -266,13 +294,26 @@
         } catch {}
       }
       this.current = track;
+      /* 切到别的歌：上一首（包括上次退出时那首）的进度作废。
+         否则「听 A → 退出 → 听 B → 再点回 A」还会接着退出前的 2:13 播。 */
+      if (MU.state.positions) {
+        for (const id of [prev && prev.id, MU.state.lastTrack]) {
+          if (id && id !== track.id) delete MU.state.positions[id];
+        }
+      }
       this._pendingSeek = null;
       // 每次 load 换一个令牌：取流是异步的，期间用户可能又切了歌
       this._loadToken = (this._loadToken || 0) + 1;
       const token = this._loadToken;
 
-      const pos = MU.state.positions && MU.state.positions[track.id];
-      if (pos && pos > 3) this._pendingSeek = pos;
+      /* 切音质要原地重载：调用方传了 startAt 就用它，否则沿用上次的进度。
+         但「上次听到结尾」不能算进度：那首歌的位置等于时长，再续播就是一起播
+         立刻 ended，表现出来就是「点第一首直接跳到下一首」。这种位置当 0。 */
+      const saved = MU.state.positions && MU.state.positions[track.id];
+      let pos = Number(startAt) > 0 ? Number(startAt) : Number(saved) || 0;
+      const knownDur = Number(track.duration) || 0;
+      if (knownDur && pos > knownDur - 4) pos = 0;
+      if (pos > 0.5) this._pendingSeek = pos;
 
       this.updateMediaSession(track);
       MU.bus.emit('player:track', track);
@@ -304,10 +345,35 @@
     attachSource(track, autoplay) {
       this._srcToken = this._loadToken;
       this.audio.src = track.url;
+      // 记住音频里装的是哪首：切歌瞬间上一首迟到的 pause 事件不能写到新歌上
+      this._loadedId = track.id;
       try {
         this.audio.load();
       } catch {}
+      // 换歌/重载后把速度补回去（audio 元素不会记住上一次的 rate）
+      this.applyRate();
       if (autoplay) this.play(true);
+    }
+
+    /* ---------- 播放速度 ----------
+       1.0 以外都保持音高（preservesPitch），变速不变调，听播客/练歌都用得上。 */
+    applyRate() {
+      const r = Number((MU.state && MU.state.rate) || 1) || 1;
+      try {
+        this.audio.preservesPitch = true;
+        this.audio.mozPreservesPitch = true;
+        this.audio.webkitPreservesPitch = true;
+        this.audio.playbackRate = r;
+      } catch {}
+      MU.bus.emit('player:rate', r);
+      return r;
+    }
+
+    setRate(rate) {
+      const r = Math.min(2, Math.max(0.5, Number(rate) || 1));
+      MU.state.rate = r;
+      if (MU.store && MU.store.save) MU.store.save();
+      return this.applyRate();
     }
 
     /** 单曲失败：提示并跳下一首，连续失败到上限就停住，别无限空转 */
@@ -316,8 +382,9 @@
       if (this._failToken === this._loadToken) return;
       this._failToken = this._loadToken;
 
+      const name = (track && (track.title || track.name)) || '这首歌';
       if (this.queue.length <= 1) {
-        MU.island.notify('这首播不了' + (message ? '：' + message : ''), 'error');
+        MU.island.notify(`《${name}》无法播放` + (message ? '：' + message : ''), 'error');
         MU.bus.emit('player:playstate', false);
         return;
       }
@@ -331,7 +398,7 @@
         MU.island.notify('连续 5 首都播不了，已停下', 'error');
         return;
       }
-      MU.island.notify('这首跳过' + (message ? '：' + message : ''), 'error');
+      MU.island.notify(`《${name}》跳过` + (message ? '：' + message : ''), 'error');
       setTimeout(() => {
         // 期间用户可能已经自己切歌了
         if (this.current === track) this.next(true);
@@ -344,6 +411,7 @@
       if (!this.current) {
         if (this.queue.length) {
           if (this.index < 0) this.index = 0;
+          this.saveQueue();
           this.load(this.queue[this.index], true);
         }
         return;
@@ -439,15 +507,60 @@
       MU.bus.emit('player:mode', mode);
     }
 
+    /* 界面渲染歌单时登记「当前这一页是哪批歌」。它只是上下文，不动队列；
+       用户切到随机播放时才把队列换成它——否则会拿着上一个页面的队列随机，
+       在「我喜欢」里听到一堆没收藏的歌。 */
+    setPageContext(list, label) {
+      const items = Array.isArray(list) ? list.filter(Boolean) : [];
+      this.pageContext = items.length ? { list: items.slice(), label: String(label || '') } : null;
+    }
+
+    clearPageContext() {
+      this.pageContext = null;
+    }
+
+    _shuffleToPage() {
+      const ctx = this.pageContext;
+      if (!ctx || !ctx.list.length) return false;
+      const wrap = (t) => (t && !t.isRemote && t.sourceId && MU.sources ? MU.sources.toTrack(t) : t);
+      const list = ctx.list.map(wrap);
+      const same =
+        this.queue.length === list.length &&
+        list.every((t, k) => this.queue[k] && this.queue[k].id === t.id);
+      if (same) {
+        // 队列本来就是这批歌：只把索引对准当前这首，别重建牌堆
+        if (this.current) {
+          const at = list.findIndex((t) => t && t.id === this.current.id);
+          if (at >= 0) this.index = at;
+          this.saveQueue();
+        }
+        return false;
+      }
+      const at = this.current ? list.findIndex((t) => t && t.id === this.current.id) : -1;
+      this.setQueue(list, at);
+      // 什么都没在放的时候按随机：直接来一首，而不是只改个模式
+      if (!this.current && list.length) {
+        const start = Math.floor(Math.random() * list.length);
+        this.index = start;
+        this.saveQueue();
+        this.load(list[start], true);
+      }
+      MU.island.notify(`随机播放 · ${ctx.label || list.length + ' 首'}`, 'mode');
+      return true;
+    }
+
     cycleMode() {
       const order = ['sequential', 'repeat-all', 'repeat-one', 'shuffle'];
       const i = order.indexOf(this.mode);
       this.setMode(order[(i + 1) % order.length]);
       const label = { sequential: '顺序播放', 'repeat-all': '列表循环', 'repeat-one': '单曲循环', shuffle: '随机播放' }[this.mode];
-      MU.island.notify(label, 'mode');
+      // 切到随机时把队列收回到当前歌单；收了就不用再报一次「随机播放」
+      if (!(this.mode === 'shuffle' && this._shuffleToPage())) MU.island.notify(label, 'mode');
     }
 
     handleEnded() {
+      // 正常听完的歌不该留「进度」：不然下次点它会从结尾开始，一出声就跳走
+      if (this.current && MU.state.positions) MU.state.positions[this.current.id] = 0;
       if (this.mode === 'repeat-one') {
         this.seek(0);
         this.play();
@@ -501,6 +614,7 @@
         }
       }
       this.index = i;
+      this.saveQueue();
       this.load(this.queue[i], true);
     }
 
@@ -514,12 +628,14 @@
       let i = this.index - 1;
       if (i < 0) i = this.queue.length - 1;
       this.index = i;
+      this.saveQueue();
       this.load(this.queue[i], true);
     }
 
     playAt(i) {
       if (i < 0 || i >= this.queue.length) return;
       this.index = i;
+      this.saveQueue();
       this.load(this.queue[i], true);
     }
 
@@ -537,7 +653,12 @@
     /* ---------------- persistence ---------------- */
     persistPosition() {
       if (!this.current) return;
-      const pos = this.audio.currentTime || 0;
+      // 切歌瞬间冒出来的 pause 属于上一首：只记音频里真的装着的那首
+      if (this._loadedId && this._loadedId !== this.current.id) return;
+      const dur = this.audio.duration || Number(this.current.duration) || 0;
+      let pos = this.audio.currentTime || 0;
+      // 已经放到结尾：记 0，下次点这首从头开始，而不是停在最后一秒
+      if (dur && pos >= dur - 1.5) pos = 0;
       if (!MU.state.positions) MU.state.positions = {};
       MU.state.positions[this.current.id] = pos;
       MU.store.set('lastTrack', this.current.id, true);
@@ -567,13 +688,6 @@
       MU.store.save();
     }
 
-    /* ---------------- spectrum ---------------- */
-    levels() {
-      if (!this.analyser) return null;
-      const arr = new Uint8Array(this.analyser.frequencyBinCount);
-      this.analyser.getByteFrequencyData(arr);
-      return arr;
-    }
   }
 
   MU.Player = Player;

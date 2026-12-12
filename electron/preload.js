@@ -27,6 +27,15 @@ const api = {
   // library
   pickFolder: () => ipcRenderer.invoke('library:pickFolder'),
   scan: (roots) => ipcRenderer.invoke('library:scan', roots),
+  scanEntries: (roots) => ipcRenderer.invoke('library:scanEntries', roots),
+  loadLibraryCache: () => ipcRenderer.invoke('library:cacheLoad'),
+  saveLibraryCache: (data) => ipcRenderer.invoke('library:cacheSave', data),
+  saveLibraryCover: (p, mime, data) => ipcRenderer.invoke('library:coverSave', p, mime, data),
+  pruneLibraryCovers: (names) => ipcRenderer.invoke('library:coverPrune', names),
+  readAudioFile: (p) => ipcRenderer.invoke('audio:readFile', p),
+  fetchAudioBytes: (url) => ipcRenderer.invoke('audio:fetchBytes', url),
+  loadBeatCache: () => ipcRenderer.invoke('beat:cacheLoad'),
+  saveBeatCache: (data) => ipcRenderer.invoke('beat:cacheSave', data),
   readFile: (p) => ipcRenderer.invoke('library:readFile', p),
   readRange: (p, start, len) => ipcRenderer.invoke('library:readRange', p, start, len),
   stat: (p) => ipcRenderer.invoke('library:stat', p),
@@ -52,28 +61,76 @@ const api = {
   // state
   loadState: () => ipcRenderer.invoke('state:load'),
   saveState: (data) => ipcRenderer.invoke('state:save', data),
+  // 关窗时用：同步等主进程写完，避免窗口销毁导致异步请求丢失
+  saveStateSync: (data) => ipcRenderer.sendSync('state:save-sync', data),
 
   // misc
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   version: () => ipcRenderer.invoke('app:version'),
+  // 设置页的「清除缓存」：显示体积、按整组清理
+  cache: {
+    info: () => ipcRenderer.invoke('cache:info'),
+    clear: () => ipcRenderer.invoke('cache:clear'),
+  },
   partyStart: (port) => ipcRenderer.invoke('party:start', port),
   partyStop: () => ipcRenderer.invoke('party:stop'),
   partyInfo: () => ipcRenderer.invoke('party:info'),
   localIp: () => ipcRenderer.invoke('net:localIp'),
 
+  // 酷狗一起听（房间在酷狗，两边连同一个房间号）
+  kgParty: {
+    status: () => ipcRenderer.invoke('party:kg:status'),
+    create: (name, start) => ipcRenderer.invoke('party:kg:create', name, start),
+    join: (invite) => ipcRenderer.invoke('party:kg:join', invite),
+    leave: () => ipcRenderer.invoke('party:kg:leave'),
+    state: () => ipcRenderer.invoke('party:kg:state'),
+    members: () => ipcRenderer.invoke('party:kg:members'),
+    square: (page) => ipcRenderer.invoke('party:kg:square', page),
+    init: (songs) => ipcRenderer.invoke('party:kg:init', songs),
+    add: (songs) => ipcRenderer.invoke('party:kg:add', songs),
+    switch: (song) => ipcRenderer.invoke('party:kg:switch', song),
+    progress: (ms) => ipcRenderer.invoke('party:kg:progress', ms),
+    playstate: (playing) => ipcRenderer.invoke('party:kg:playstate', playing),
+    heartbeat: () => ipcRenderer.invoke('party:kg:heartbeat'),
+    chat: (text) => ipcRenderer.invoke('party:kg:chat', text),
+    history: () => ipcRenderer.invoke('party:kg:history'),
+    sendMeta: (meta) => ipcRenderer.invoke('party:kg:sendMeta', meta),
+    lastMeta: () => ipcRenderer.invoke('party:kg:lastMeta'),
+  },
+
+  // 网易云一起听（房间在网易云，需要网易云登录）
+  neParty: {
+    status: () => ipcRenderer.invoke('party:ne:status'),
+    create: (start) => ipcRenderer.invoke('party:ne:create', start),
+    join: (invite) => ipcRenderer.invoke('party:ne:join', invite),
+    leave: () => ipcRenderer.invoke('party:ne:leave'),
+    state: () => ipcRenderer.invoke('party:ne:state'),
+    sync: (ids) => ipcRenderer.invoke('party:ne:sync', ids),
+    command: (cmd) => ipcRenderer.invoke('party:ne:command', cmd),
+    heartbeat: (data) => ipcRenderer.invoke('party:ne:heartbeat', data),
+    details: (ids) => ipcRenderer.invoke('party:ne:details', ids),
+  },
+
   // streaming source plugins
   sources: {
     list: (reload) => ipcRenderer.invoke('source:list', reload),
-    search: (kw) => ipcRenderer.invoke('source:search', kw),
-    url: (sourceId, song) => ipcRenderer.invoke('source:url', sourceId, song),
+    search: (kw, sourceId) => ipcRenderer.invoke('source:search', kw, sourceId),
+    cover: (sourceId, song) => ipcRenderer.invoke('source:cover', sourceId, song),
+    url: (sourceId, song, quality) => ipcRenderer.invoke('source:url', sourceId, song, quality),
+    qualities: (sourceId) => ipcRenderer.invoke('source:qualities', sourceId),
     lyric: (sourceId, song) => ipcRenderer.invoke('source:lyric', sourceId, song),
     playlists: (sourceId) => ipcRenderer.invoke('source:playlists', sourceId),
+    discovery: (sourceId) => ipcRenderer.invoke('source:discovery', sourceId),
     account: (sourceId) => ipcRenderer.invoke('source:account', sourceId),
     playlistTracks: (sourceId, listId, page) => ipcRenderer.invoke('source:playlistTracks', sourceId, listId, page),
+    // 平台账号里的「我喜欢」
+    likedSongs: (sourceId, page) => ipcRenderer.invoke('source:likedSongs', sourceId, page),
+    likeSong: (sourceId, song, liked) => ipcRenderer.invoke('source:likeSong', sourceId, song, liked),
+    likedIds: (sourceId) => ipcRenderer.invoke('source:likedIds', sourceId),
     openDir: () => ipcRenderer.invoke('source:openDir'),
     dir: () => ipcRenderer.invoke('source:dir'),
     // 登录：扫码 / 轮询 / 取消 / 状态 / 退出
-    loginStart: (sourceId) => ipcRenderer.invoke('source:loginStart', sourceId),
+    loginStart: (sourceId, opts) => ipcRenderer.invoke('source:loginStart', sourceId, opts),
     loginPoll: (sourceId, key) => ipcRenderer.invoke('source:loginPoll', sourceId, key),
     loginCancel: (sourceId, key) => ipcRenderer.invoke('source:loginCancel', sourceId, key),
     loginStatus: (sourceId) => ipcRenderer.invoke('source:loginStatus', sourceId),

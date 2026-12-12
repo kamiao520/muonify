@@ -278,7 +278,7 @@
     const panel = U.el('div', { class: 'bglib-panel' });
     const head = U.el('div', { class: 'bglib-panel__head' });
     head.appendChild(U.el('div', { class: 'modal__title', text: '背景库' }));
-    head.appendChild(U.el('small', { text: '导入后复制一份进 Muonium，删掉原文件也不影响' }));
+    head.appendChild(U.el('small', { text: '导入后复制一份进 Muonify，删掉原文件也不影响' }));
     const done = U.el('button', { class: 'bglib-panel__done', text: '完成' });
     head.appendChild(done);
     const body = U.el('div', { class: 'bglib-panel__body' });

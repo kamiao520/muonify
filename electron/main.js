@@ -1,13 +1,62 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, protocol, shell, net, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, shell, net, screen, session } = require('electron');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const fssync = require('node:fs');
 const { Readable } = require('node:stream');
 const { pathToFileURL } = require('node:url');
 const { PartyServer } = require('./party-server');
-const { SourceHost, proxyRemote } = require('./source-host');
+const { KugouParty } = require('./kugou-party');
+const { NeteaseParty } = require('./netease-party');
+const { SourceHost, proxyRemote, errText } = require('./source-host');
+const cacheManager = require('./cache-manager');
+const mediaCache = require('./media-cache');
+
+/* ---------------- 改名迁移：Muonium → Muonify ----------------
+   旧目录叫 Muonium，新目录叫 Muonify；Electron 在 main.js 之前就把新目录的空壳建好了，
+   所以整目录 rename 一定失败。改成「把孩子搬过去」：同盘 rename 每个子项，瞬时完成，
+   不复制那 1.5G 缓存。同名且非空的（Cache 之类）留给新的。
+   一个子项都搬不动（占用/权限）就退回旧目录 —— 宁可文件夹叫旧名，也不丢登录态。 */
+(() => {
+  const appData = app.getPath('appData');
+  const nextDir = path.join(appData, 'Muonify');
+  const prevDir = path.join(appData, 'Muonium');
+  const nextState = path.join(nextDir, 'muonium-state.json');
+
+  if (!fssync.existsSync(prevDir) || fssync.existsSync(nextState)) return; // 全新安装 / 已迁移
+
+  const isEmptyDir = (dir) => {
+    try {
+      return fssync.statSync(dir).isDirectory() && fssync.readdirSync(dir).length === 0;
+    } catch {
+      return false;
+    }
+  };
+
+  try {
+    if (!fssync.existsSync(nextDir)) fssync.mkdirSync(nextDir, { recursive: true });
+    let moved = 0;
+    for (const entry of fssync.readdirSync(prevDir, { withFileTypes: true })) {
+      const src = path.join(prevDir, entry.name);
+      const dst = path.join(nextDir, entry.name);
+      try {
+        if (!fssync.existsSync(dst)) {
+          fssync.renameSync(src, dst);
+          moved++;
+        } else if (entry.isDirectory() && isEmptyDir(dst)) {
+          fssync.rmdirSync(dst);
+          fssync.renameSync(src, dst);
+          moved++;
+        }
+      } catch {}
+    }
+    if (!moved) app.setPath('userData', prevDir);
+  } catch {
+    app.setPath('userData', prevDir);
+  }
+})();
 
 const MIME = {
   '.mp3': 'audio/mpeg',
@@ -470,8 +519,60 @@ if (!hasSingleInstanceLock) {
   });
 }
 
+/* 把一个本地文件按 Range 回给渲染层。缓存命中时走这里，
+   和直接放本地文件是同一条路径，seek 行为完全一致。 */
+async function fileResponse(filePath, mime, range) {
+  let stat;
+  try {
+    stat = await fs.stat(filePath);
+  } catch {
+    return null;
+  }
+  const base = { 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    let start = m && m[1] ? parseInt(m[1], 10) : 0;
+    let end = m && m[2] ? parseInt(m[2], 10) : stat.size - 1;
+    if (!isFinite(start) || start < 0) start = 0;
+    if (!isFinite(end) || end >= stat.size) end = stat.size - 1;
+    if (start > end) {
+      return new Response('bad range', { status: 416, headers: { 'Content-Range': `bytes */${stat.size}` } });
+    }
+    return new Response(Readable.toWeb(fssync.createReadStream(filePath, { start, end })), {
+      status: 206,
+      headers: Object.assign({}, base, {
+        'Content-Length': String(end - start + 1),
+        'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      }),
+    });
+  }
+  return new Response(Readable.toWeb(fssync.createReadStream(filePath)), {
+    status: 200,
+    headers: Object.assign({}, base, { 'Content-Length': String(stat.size) }),
+  });
+}
+
+/* 播了 4 秒还在听同一首，才后台下整首：
+   快速跳歌的列表不会把没听的歌全下一遍。 */
+let prefetchTimer = 0;
+let prefetchTarget = '';
+function schedulePrefetch(target, contentType) {
+  if (prefetchTarget === target) return;
+  clearTimeout(prefetchTimer);
+  prefetchTarget = target;
+  prefetchTimer = setTimeout(() => {
+    if (mediaCache.lookup(target)) return;
+    mediaCache.prefetch(target, contentType).catch(() => {});
+  }, 4000);
+}
+
+let mediaReady = null;
+
 app.whenReady().then(() => {
   if (!hasSingleInstanceLock) return;
+
+  // 在线歌曲的磁盘缓存目录（跟随 userData，卸载时不残留）
+  mediaReady = mediaCache.init(path.join(app.getPath('userData'), 'media-cache')).catch(() => {});
 
   protocol.handle('media', async (request) => {
     try {
@@ -481,7 +582,18 @@ app.whenReady().then(() => {
       if (url.host === 'remote') {
         const target = url.searchParams.get('u');
         if (!target) return new Response('missing url', { status: 400 });
-        const upstream = await proxyRemote(target, request.headers.get('range'));
+        const range = request.headers.get('range');
+        if (mediaReady) await mediaReady; // 索引还没读完就查，会白跑一趟网络
+
+        // 命中本地缓存：直接当本地文件发，秒开、断网也能放
+        const hit = mediaCache.lookup(target);
+        if (hit) {
+          mediaCache.touch(target);
+          const cached = await fileResponse(hit.file, MIME['.' + hit.type] || 'audio/mpeg', range);
+          if (cached) return cached;
+        }
+
+        const upstream = await proxyRemote(target, range);
         const headers = {
           'Content-Type': upstream.headers['content-type'] || 'audio/mpeg',
           'Accept-Ranges': 'bytes',
@@ -490,6 +602,11 @@ app.whenReady().then(() => {
         for (const k of ['content-length', 'content-range']) {
           if (upstream.headers[k]) headers[k === 'content-length' ? 'Content-Length' : 'Content-Range'] = upstream.headers[k];
         }
+
+        /* 播放照常走代理，另外安排一次后台整首下载。
+           延迟 4 秒再下：用户快速跳歌时不会把没听的歌全下一遍。 */
+        schedulePrefetch(target, headers['Content-Type']);
+
         return new Response(Readable.toWeb(upstream), { status: upstream.statusCode || 200, headers });
       }
 
@@ -609,6 +726,33 @@ ipcMain.handle('library:scan', async (_e, roots) => {
   return files;
 });
 
+/* 和 library:scan 同一批文件，但带上 size/mtime：
+   渲染层用它判断元数据缓存是否还有效，有效就不再逐首读 1MB。
+   单独开一个通道，旧的 library:scan 继续返回字符串，避免影响现有调用方。 */
+ipcMain.handle('library:scanEntries', async (_e, roots) => {
+  const dirs = Array.isArray(roots) ? roots : [roots].filter(Boolean);
+  const files = [];
+  for (const d of dirs) {
+    if (typeof d === 'string' && d) await walk(d, files);
+  }
+  const out = [];
+  for (let i = 0; i < files.length; i += 64) {
+    const chunk = files.slice(i, i + 64);
+    const rows = await Promise.all(
+      chunk.map(async (p) => {
+        try {
+          const st = await fs.stat(p);
+          return { path: p, size: st.size, mtime: st.mtimeMs };
+        } catch {
+          return null;
+        }
+      })
+    );
+    for (const r of rows) if (r) out.push(r);
+  }
+  return out;
+});
+
 ipcMain.handle('library:readFile', async (_e, filePath) => {
   const buf = await fs.readFile(filePath);
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
@@ -620,6 +764,132 @@ ipcMain.handle('library:stat', async (_e, filePath) => {
     return { size: s.size, mtime: s.mtimeMs };
   } catch {
     return null;
+  }
+});
+
+/* ---------------- 本地库元数据缓存 ----------------
+   缓存只是加速层：文件 size/mtime 一变就回退到重新解析，读失败/删掉缓存都能重建。 */
+function libraryCachePath() {
+  return path.join(app.getPath('userData'), 'library-cache.json');
+}
+function libraryCoverDir() {
+  return path.join(app.getPath('userData'), 'library-covers');
+}
+const LIBRARY_COVER_EXT = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
+
+ipcMain.handle('library:cacheLoad', async () => {
+  try {
+    return JSON.parse(await fs.readFile(libraryCachePath(), 'utf8'));
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('library:cacheSave', async (_e, data) => {
+  try {
+    const file = libraryCachePath();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const tmp = file + '.tmp';
+    await fs.writeFile(tmp, JSON.stringify(data), 'utf8');
+    await fs.rename(tmp, file);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+/* 封面字节落盘：重启后只带路径，不再把每张图都读进内存 */
+ipcMain.handle('library:coverSave', async (_e, filePath, mime, data) => {
+  try {
+    const dir = libraryCoverDir();
+    await fs.mkdir(dir, { recursive: true });
+    const ext = LIBRARY_COVER_EXT[String(mime || '').toLowerCase()] || 'jpg';
+    const name = crypto.createHash('sha1').update(String(filePath)).digest('hex') + '.' + ext;
+    const out = path.join(dir, name);
+    await fs.writeFile(out, Buffer.from(data));
+    return { ok: true, path: out, name };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+ipcMain.handle('library:coverPrune', async (_e, keepNames) => {
+  try {
+    const dir = libraryCoverDir();
+    let names = [];
+    try {
+      names = await fs.readdir(dir);
+    } catch {
+      return { ok: true, removed: 0 };
+    }
+    const keep = new Set((Array.isArray(keepNames) ? keepNames : []).map(String));
+    let removed = 0;
+    for (const n of names) {
+      if (keep.has(n)) continue;
+      try {
+        await fs.rm(path.join(dir, n), { force: true });
+        removed++;
+      } catch {}
+    }
+    return { ok: true, removed };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+/* ---------------- 离线节拍分析用的音频读取 / 网格缓存 ----------------
+   只为节奏模式服务：拿不到就返回 null，渲染层继续用实时兜底。 */
+const MAX_AUDIO_BYTES = 120 * 1024 * 1024;
+
+ipcMain.handle('audio:readFile', async (_e, filePath) => {
+  try {
+    const st = await fs.stat(filePath);
+    if (!st.isFile() || st.size > MAX_AUDIO_BYTES) return null;
+    return await fs.readFile(filePath);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('audio:fetchBytes', async (_e, url) => {
+  try {
+    const u = String(url || '');
+    if (!/^https?:/i.test(u)) return null;
+    // 复用媒体缓存：已经听过/缓存过的歌不再重复下载
+    let hit = mediaCache.lookup(u);
+    if (!hit) {
+      await mediaCache.prefetch(u, 'audio/mpeg').catch(() => false);
+      hit = mediaCache.lookup(u);
+    }
+    if (!hit || hit.size > MAX_AUDIO_BYTES) return null;
+    return await fs.readFile(hit.file);
+  } catch {
+    return null;
+  }
+});
+
+function beatCachePath() {
+  return path.join(app.getPath('userData'), 'beat-cache.json');
+}
+
+ipcMain.handle('beat:cacheLoad', async () => {
+  try {
+    return JSON.parse(await fs.readFile(beatCachePath(), 'utf8'));
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('beat:cacheSave', async (_e, data) => {
+  try {
+    const file = beatCachePath();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const tmp = file + '.tmp';
+    await fs.writeFile(tmp, JSON.stringify(data), 'utf8');
+    await fs.rename(tmp, file);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
   }
 });
 
@@ -1038,26 +1308,79 @@ ipcMain.handle('bg:reveal', async (_e, id) => {
   return { ok: true };
 });
 
-/* ---------------- config persistence ---------------- */
+/* ---------------- config persistence ----------------
+   状态文件用「临时文件 + rename」原子替换，并保留上一份完整备份。
+   直接 writeFile 到目标文件时，进程在写入中途被结束会留下截断的 JSON，
+   下次启动就回落成默认值，设置、当前音源和播放位置会一起丢。 */
 function configPath() {
   return path.join(app.getPath('userData'), 'muonium-state.json');
 }
 
-ipcMain.handle('state:load', async () => {
+function configBackupPath() {
+  return configPath() + '.bak';
+}
+
+async function readConfigJson(file) {
   try {
-    return JSON.parse(await fs.readFile(configPath(), 'utf8'));
+    return JSON.parse(await fs.readFile(file, 'utf8'));
   } catch {
     return null;
   }
+}
+
+function readConfigJsonSync(file) {
+  try {
+    return JSON.parse(fssync.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function writeConfigAtomic(data) {
+  const target = configPath();
+  const tmp = target + '.tmp';
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(tmp, JSON.stringify(data), 'utf8');
+  // 只在旧文件仍是合法 JSON 时备份，避免把一份已经写坏的文件覆盖到好备份上
+  try {
+    if (await readConfigJson(target)) await fs.copyFile(target, configBackupPath());
+  } catch {}
+  await fs.rename(tmp, target);
+}
+
+function writeConfigAtomicSync(data) {
+  const target = configPath();
+  const tmp = target + '.tmp';
+  fssync.mkdirSync(path.dirname(target), { recursive: true });
+  fssync.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+  try {
+    if (readConfigJsonSync(target)) fssync.copyFileSync(target, configBackupPath());
+  } catch {}
+  fssync.renameSync(tmp, target);
+}
+
+ipcMain.handle('state:load', async () => {
+  // 主文件被写坏/截断时退回上一份完整备份，避免整份状态被默认值覆盖
+  return (await readConfigJson(configPath())) || (await readConfigJson(configBackupPath())) || null;
 });
 
 ipcMain.handle('state:save', async (_e, data) => {
   try {
-    await fs.mkdir(path.dirname(configPath()), { recursive: true });
-    await fs.writeFile(configPath(), JSON.stringify(data), 'utf8');
+    await writeConfigAtomic(data);
     return true;
   } catch {
     return false;
+  }
+});
+
+/* 退出时的同步落盘：渲染进程调 sendSync，主进程写完才回包。
+   异步版本在窗口销毁时可能来不及执行，播放位置就是那样丢的。 */
+ipcMain.on('state:save-sync', (e, data) => {
+  try {
+    writeConfigAtomicSync(data);
+    e.returnValue = true;
+  } catch {
+    e.returnValue = false;
   }
 });
 
@@ -1069,22 +1392,109 @@ ipcMain.handle('app:platform', () => process.platform);
 ipcMain.handle('app:version', () => app.getVersion());
 ipcMain.handle('app:minimizeToTrayHint', () => true);
 
+/* ---------------- 缓存（设置页） ---------------- */
+const cacheBase = () => app.getPath('userData');
+
+/* 两部分合起来算一份：Chromium 的网页缓存 + 我们自己落的音乐缓存 */
+async function cacheSnapshot() {
+  const snap = await cacheManager.stats(cacheBase());
+  const media = await mediaCache.stats();
+  const gb = (media.limit / 1024 / 1024 / 1024).toFixed(0);
+  snap.groups.push({
+    key: 'media',
+    label: '音乐缓存',
+    bytes: media.bytes,
+    hits: media.hits || 0,
+    note: media.count ? `${media.count} 首 · 上限 ${gb} GB` : `上限 ${gb} GB`,
+  });
+  snap.total += media.bytes;
+  return snap;
+}
+
+ipcMain.handle('cache:info', async () => {
+  try {
+    return Object.assign({ ok: true }, await cacheSnapshot());
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('cache:clear', async () => {
+  try {
+    const mediaBefore = (await mediaCache.stats()).bytes;
+    // 正在后台下的也停掉，不然清完马上又被写回来
+    mediaCache.cancelAll();
+    clearTimeout(prefetchTimer);
+    prefetchTarget = '';
+    const res = await cacheManager.clear(cacheBase(), session.defaultSession);
+    const freedMedia = await mediaCache.clear();
+    return Object.assign({ ok: true }, res, {
+      freed: res.freed + freedMedia,
+      beforeTotal: res.beforeTotal + mediaBefore,
+      after: await cacheSnapshot(),
+    });
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
 /* ---------------- streaming source plugins ---------------- */
 const sources = new SourceHost(path.join(app.getPath('userData'), 'sources'));
+
+/* 首次启动把随包音源种子装进用户音源目录。
+   只拷 *.native.cjs 和 node_modules，绝不带会话、设备指纹这些个人文件；
+   已存在的文件不覆盖（用户自己改过/换过版本就保持原样），装完写 .seed-v1 标记，
+   以后用户删插件也不会被重新塞回来。 */
+async function seedSources() {
+  const dest = path.join(app.getPath('userData'), 'sources');
+  const seed = path.join(process.resourcesPath, 'sources-seed');
+  const marker = path.join(dest, '.seed-v1');
+  try {
+    if (fssync.existsSync(marker) || !fssync.existsSync(seed)) return;
+    await fs.mkdir(dest, { recursive: true });
+    for (const ent of await fs.readdir(seed, { withFileTypes: true })) {
+      if (ent.isDirectory() && ent.name === 'node_modules') {
+        await fs.cp(path.join(seed, ent.name), path.join(dest, ent.name), {
+          recursive: true,
+          force: false,
+          errorOnExist: false,
+        });
+      } else if (ent.isFile() && /\.native\.cjs$/i.test(ent.name)) {
+        const to = path.join(dest, ent.name);
+        if (!fssync.existsSync(to)) await fs.copyFile(path.join(seed, ent.name), to);
+      }
+    }
+    await fs.writeFile(marker, String(Date.now()));
+    console.log('[sources] seeded from', seed);
+  } catch (err) {
+    console.error('[sources] seed failed', err && err.message);
+  }
+}
+
+sources.ready = seedSources();
 
 ipcMain.handle('source:list', async (_e, reload) => {
   if (reload) await sources.loadAll();
   return sources.list();
 });
 
-ipcMain.handle('source:search', async (_e, keyword) => {
+ipcMain.handle('source:search', async (_e, keyword, sourceId) => {
   if (!sources.sources.size) await sources.loadAll();
-  return sources.search(String(keyword || ''));
+  return sources.search(String(keyword || ''), sourceId || null);
 });
 
-ipcMain.handle('source:url', async (_e, sourceId, song) => {
+/* 平台没给封面的曲目：跨音源找一张对得上的 */
+ipcMain.handle('source:cover', async (_e, sourceId, song) => {
   try {
-    const out = await sources.getUrl(sourceId, song);
+    return { ok: true, url: await sources.findCover(sourceId, song) };
+  } catch (err) {
+    return { ok: false, url: '', error: errText(err) };
+  }
+});
+
+ipcMain.handle('source:url', async (_e, sourceId, song, quality) => {
+  try {
+    const out = await sources.getUrl(sourceId, song, quality);
     return {
       ok: true,
       url: out.url,
@@ -1092,7 +1502,16 @@ ipcMain.handle('source:url', async (_e, sourceId, song) => {
       quality: { label: out.quality || '', bitrate: out.bitrate || 0, format: out.format || '', size: out.size || 0, trial: !!out.trial },
     };
   } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
+    return { ok: false, error: errText(err) };
+  }
+});
+
+/* 音质档位：每个音源自己报，界面按当前音源渲染菜单 */
+ipcMain.handle('source:qualities', async (_e, sourceId) => {
+  try {
+    return { ok: true, list: await sources.qualities(sourceId) };
+  } catch (err) {
+    return { ok: false, error: errText(err), list: [] };
   }
 });
 
@@ -1121,11 +1540,41 @@ ipcMain.handle('source:playlists', async (_e, sourceId) => {
   return sources.listPlaylists(sourceId || null);
 });
 
+ipcMain.handle('source:discovery', async (_e, sourceId) => {
+  return sources.discovery(sourceId || null);
+});
+
 ipcMain.handle('source:playlistTracks', async (_e, sourceId, listId, page) => {
   try {
     return { ok: true, list: await sources.getPlaylistTracks(sourceId, listId, page) };
   } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
+    return { ok: false, error: errText(err) };
+  }
+});
+
+/* 平台账号里的「我喜欢」：读列表和写红心都走这里。
+   没指定音源就所有音源各回一段，界面按音源分段。 */
+ipcMain.handle('source:likedSongs', async (_e, sourceId, page) => {
+  try {
+    return { ok: true, groups: await sources.likedSongs(sourceId || null, page || 1) };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('source:likeSong', async (_e, sourceId, song, liked) => {
+  try {
+    return Object.assign({ ok: true }, await sources.likeSong(sourceId, song, liked));
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('source:likedIds', async (_e, sourceId) => {
+  try {
+    return Object.assign({ ok: true }, await sources.likedIds(sourceId));
+  } catch (err) {
+    return { ok: false, error: errText(err) };
   }
 });
 
@@ -1134,13 +1583,13 @@ ipcMain.handle('source:dir', () => sources.dir);
 /* ---------------- 音源登录 ----------------
    统一入口：扫码、轮询、退出都走这里。凭据由插件自己写本地文件，
    宿主只负责把二维码和状态转给界面，不保存 token。 */
-ipcMain.handle('source:loginStart', async (_e, sourceId) => {
+ipcMain.handle('source:loginStart', async (_e, sourceId, opts) => {
   try {
     if (!sources.sources.size) await sources.loadAll();
-    const r = await sources.loginStart(sourceId);
+    const r = await sources.loginStart(sourceId, opts);
     return { ok: true, ...(r || {}) };
   } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
+    return { ok: false, error: errText(err) };
   }
 });
 
@@ -1149,7 +1598,7 @@ ipcMain.handle('source:loginPoll', async (_e, sourceId, key) => {
     const r = await sources.loginPoll(sourceId, key);
     return { ok: true, ...(r || {}) };
   } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
+    return { ok: false, error: errText(err) };
   }
 });
 
@@ -1164,7 +1613,7 @@ ipcMain.handle('source:logout', async (_e, sourceId) => {
   try {
     return await sources.logout(sourceId);
   } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
+    return { ok: false, error: errText(err) };
   }
 });
 
@@ -1175,7 +1624,7 @@ ipcMain.handle('mini:open', (_e, opts) => {
     createMini(opts);
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
+    return { ok: false, error: errText(err) };
   }
 });
 
@@ -1189,7 +1638,7 @@ ipcMain.handle('mini:sync', (_e, opts) => {
     syncMini(opts);
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
+    return { ok: false, error: errText(err) };
   }
 });
 
@@ -1233,12 +1682,50 @@ ipcMain.on('mini:commit', () => {
 /* ---------------- listen-together room ---------------- */
 const party = new PartyServer();
 
+/* 酷狗一起听：房间建在酷狗，播放状态走 youth/v1/genting/*
+   —— 两个 Muonify 客户端连同一个房间号，等于拿酷狗当转站，
+   不用公网 IP，也不用谁先开门。 */
+const kgParty = new KugouParty(path.join(app.getPath('userData'), 'sources'));
+
+ipcMain.handle('party:kg:status', () => kgParty.status());
+ipcMain.handle('party:kg:create', (_e, name, start) => kgParty.create(name, start));
+ipcMain.handle('party:kg:join', (_e, invite) => kgParty.join(invite));
+ipcMain.handle('party:kg:leave', () => kgParty.leave());
+ipcMain.handle('party:kg:state', () => kgParty.snapshot());
+ipcMain.handle('party:kg:members', () => kgParty.members());
+ipcMain.handle('party:kg:square', (_e, page) => kgParty.square(page || 1));
+ipcMain.handle('party:kg:init', (_e, songs) => kgParty.initPlaylist(songs));
+ipcMain.handle('party:kg:add', (_e, songs) => kgParty.addSongs(songs));
+ipcMain.handle('party:kg:switch', (_e, song) => kgParty.switchSong(song));
+ipcMain.handle('party:kg:progress', (_e, ms) => kgParty.reportProgress(ms));
+ipcMain.handle('party:kg:playstate', (_e, playing) => kgParty.reportPlayState(!!playing));
+ipcMain.handle('party:kg:heartbeat', () => kgParty.heartbeat());
+ipcMain.handle('party:kg:chat', (_e, text) => kgParty.sendChat(text));
+ipcMain.handle('party:kg:history', () => kgParty.chatHistory());
+// 跨音源：房主用网易云/QQ 时，靠房间聊天传歌名与进度
+ipcMain.handle('party:kg:sendMeta', (_e, meta) => kgParty.sendMeta(meta));
+ipcMain.handle('party:kg:lastMeta', () => kgParty.lastMeta());
+
+/* 网易云一起听：房间建在网易云，播放状态走 listen/together/*
+   —— 不再借酷狗房间转接，登录的是用户本来就要登录的网易云。 */
+const neParty = new NeteaseParty(path.join(app.getPath('userData'), 'sources'));
+
+ipcMain.handle('party:ne:status', () => neParty.status());
+ipcMain.handle('party:ne:create', (_e, start) => neParty.create(start));
+ipcMain.handle('party:ne:join', (_e, invite) => neParty.join(invite));
+ipcMain.handle('party:ne:leave', () => neParty.leave());
+ipcMain.handle('party:ne:state', () => neParty.state());
+ipcMain.handle('party:ne:sync', (_e, ids) => neParty.sync(ids));
+ipcMain.handle('party:ne:command', (_e, cmd) => neParty.command(cmd));
+ipcMain.handle('party:ne:heartbeat', (_e, data) => neParty.heartbeat(data));
+ipcMain.handle('party:ne:details', (_e, ids) => neParty.details(ids));
+
 ipcMain.handle('party:start', async (_e, port) => {
   try {
     const info = await party.start(port);
     return Object.assign({ ok: true }, info);
   } catch (err) {
-    return { ok: false, error: String(err && err.message ? err.message : err) };
+    return { ok: false, error: errText(err) };
   }
 });
 

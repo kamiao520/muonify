@@ -1,6 +1,8 @@
 # ---- 依赖 ----
 node_modules/
 sources-dev/node_modules/
+# 音源种子只提交插件本身，20MB 依赖由打包机本地准备
+seed-sources/node_modules/
 
 # ---- 构建产物 ----
 # release/ 是 build-portable.sh 打出来的绿色版（约 278MB），源码仓库不该带
@@ -24,8 +26,42 @@ test/*.log
 *session*.json
 # 设备指纹（含本机网卡 MAC、guid、mid），只在本机生成
 .kugou-device.json
+# 汽水设备 ID（19 位，频繁变更会被判异常）
+.qishui-device.json
+# QQ 的 sealed 会话密钥：换了它旧 token 全部失效，绝不入仓
+.qq-secret.json
 .env
 .env.*
+
+# ---- 构建 / 调试产物 ----
+_build/
+_shots/
+.superpowers/
+docs/
+design/
+sources-dev/
+
+# ---- 本地音源插件（不随仓库公开） ----
+examples/sources/*.native.cjs
+seed-sources/*.native.cjs
+
+# ---- 一次性调试脚本（不进仓库） ----
+test/diag-*
+test/kg-*
+test/probe-*
+test/shot-*
+test/_probe-*
+test/_smoke-*
+test/mem-measure.js
+test/measure-*.js
+test/p0-rhythm-measure.js
+test/netease-*
+test/qq-*
+test/qishui-*
+test/export-icons.js
+test/muonify-*
+test/reset-*.js
+test/party-scale.js
 
 # ---- 系统 / 编辑器 ----
 Thumbs.db

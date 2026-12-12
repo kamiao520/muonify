@@ -116,7 +116,7 @@
 
     syncTrack(track) {
       if (!track) {
-        this.trackEl.textContent = 'Muonium';
+        this.trackEl.textContent = 'Muonify';
         this.titleEl.textContent = '—';
         this.subEl.textContent = '—';
         this.coverEl.removeAttribute('src');
@@ -127,7 +127,7 @@
       this.titleEl.textContent = track.title || '未知歌曲';
       this.subEl.textContent = [track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手';
       const art = MU.tags.coverUrl(track);
-      this.coverEl.src = art || 'assets/logo-sm.png';
+      this.coverEl.src = art || MU.util.artPlaceholder(track, 128);
       this.progressEl.style.width = '0%';
 
       // auto reveal on track change, unless the user is searching or has it open
@@ -182,6 +182,7 @@
       // a pinned card must not shrink into a toast under the user's cursor
       if (this.userPinned && this.state === 'expanded') return;
       this.toastText.textContent = text;
+      this.toastText.title = text;
       const iconName =
         {
           volume: value === 0 ? 'volume-mute' : 'volume',
@@ -206,9 +207,11 @@
 
       this.setState('toast');
       clearTimeout(this.toastTimer);
+      // 报错信息要留够阅读时间，普通提示维持原来的节奏
+      const ms = kind === 'error' ? 3200 : TOAST_MS;
       this.toastTimer = setTimeout(() => {
         if (this.state === 'toast') this.setState(this.userPinned ? 'expanded' : 'idle');
-      }, TOAST_MS);
+      }, ms);
     }
   }
 

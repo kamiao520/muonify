@@ -69,7 +69,7 @@
   out.bgDisplay = getComputedStyle(document.querySelector('#lyr-bg')).display;
 
   // 4) 图片也能当背景，且模式互斥（video 要停下来）
-  MU.lyricsView.setBg({ mode: 'file', path: 'C:/Users/卡马浩天/WorkBuddy/2026-12-07-15-15-42/muonium-desktop/test/shot-style-cloud.png' });
+  MU.lyricsView.setBg({ mode: 'file', path: 'test/shot-style-cloud.png' });
   await wait(500);
   out.image = {
     tag: (document.querySelector('#lyr-media .bg-el') || {}).tagName || null,

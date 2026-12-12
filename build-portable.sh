@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build a portable Windows folder for Muonium.
+# Build a portable Windows folder for Muonify.
 # Usage: bash build-portable.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-APP_NAME="Muonium"
+APP_NAME="Muonify"
 DIST="release/$APP_NAME-win32-x64"
 ELECTRON_DIST="node_modules/electron/dist"
 
@@ -47,6 +47,12 @@ fi
 # strip dev-only probes and test audio from the shipped bundle
 rm -f "$APP_DIR"/src/_probe*.html
 
+# 音源种子：安装包走 extraResources，绿色版这里手动放到 resources/sources-seed
+if [ -d seed-sources ]; then
+  rm -rf "$DIST/resources/sources-seed"
+  cp -r seed-sources "$DIST/resources/sources-seed"
+fi
+
 echo "==> renaming launcher"
 if [ -f "$DIST/electron.exe" ]; then
   mv "$DIST/electron.exe" "$DIST/$APP_NAME.exe"
@@ -64,8 +70,11 @@ echo "==> shipping source installer"
 # 一键安装脚本 + 酷狗音源脚本放在 exe 旁边：库由用户装在自己机器上，不随程序分发
 cp "tools/安装酷狗音源.bat" "$DIST/" 2>/dev/null || true
 cp "tools/登录酷狗.bat" "$DIST/" 2>/dev/null || true
+# 安装版更新/迁移脚本也随包走：便携版根目录和 exe 旁边都能找到（GBK 编码，别另存成 UTF-8）
+cp "tools/update-muonify.bat" "$DIST/" 2>/dev/null || true
 cp "tools/kugou-login.js" "$DIST/" 2>/dev/null || true
 cp "examples/sources/kugou.native.cjs" "$DIST/" 2>/dev/null || true
+cp "examples/sources/spotify.native.cjs" "$DIST/" 2>/dev/null || true
 
 echo "==> done: $DIST"
 du -sh "$DIST" 2>/dev/null || true

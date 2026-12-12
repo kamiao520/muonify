@@ -1,29 +1,32 @@
 {
-  "name": "muonium-desktop",
-  "productName": "Muonium",
-  "version": "1.0.0",
-  "description": "Muonium Desktop — a liquid-glass music player for your local library, with word-by-word lyrics, dynamic island, and listen-together rooms.",
+  "name": "muonify-desktop",
+  "productName": "Muonify",
+  "version": "1.2.0",
+  "description": "Muonify — a liquid-glass music player for your local library, with word-by-word lyrics, dynamic island, and listen-together rooms.",
   "main": "electron/main.js",
-  "author": "Muonium Desktop",
+  "author": "Muonify",
   "license": "Apache-2.0",
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev --demo",
     "test": "node test/logic.test.js",
     "build": "bash build-portable.sh",
+    "installer": "bash build-installer.sh",
     "icon": "node build/set-icon.js"
   },
   "devDependencies": {
     "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
     "rcedit": "^5.0.1"
   },
   "build": {
-    "appId": "cc.melodify.muonium.desktop",
-    "productName": "Muonium",
+    "appId": "cc.melodify.muonify.desktop",
+    "productName": "Muonify",
     "directories": {
       "output": "release"
     },
     "files": [
+      "LICENSE",
       "electron/**/*",
       "src/**/*",
       "package.json"
@@ -37,15 +40,24 @@
           ]
         }
       ],
-      "icon": "build/icon.ico"
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": true,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
-    }
-  },
-  "dependencies": {
-    "rcedit": "^5.0.1"
+      "include": "build/installer.nsh",
+      "createDesktopShortcut": true,
+      "installerIcon": "build/icon.ico",
+      "artifactName": "Muonify-Setup-${version}.exe",
+      "shortcutName": "Muonify"
+    },
+    "extraResources": [
+      {
+        "from": "seed-sources",
+        "to": "sources-seed"
+      }
+    ]
   }
 }

@@ -449,6 +449,15 @@
   function coverUrl(track) {
     if (!track) return '';
     if (track.coverUrl && /^https?:/i.test(track.coverUrl)) return track.coverUrl;
+    // 在线曲目直接带 URL 字符串（每日推荐、榜单、歌单都走这条），
+    // 以前只认 coverUrl，结果在线卡片全是占位图。
+    if (typeof track.cover === 'string' && track.cover) {
+      if (/^https?:/i.test(track.cover) || track.cover.startsWith('data:')) return track.cover;
+    }
+    // 磁盘封面缓存：重启后只带路径，直接走 media 协议，不再把整张图读进内存
+    if (track.coverPath && window.muonium && window.muonium.mediaUrl) {
+      return window.muonium.mediaUrl(track.coverPath);
+    }
     if (!track.cover || !track.cover.data) return '';
     const key = track.id;
     if (coverCache.has(key)) {
@@ -477,15 +486,17 @@
     return url;
   }
 
-  /* 整个缓存放掉。窗口最小化时调用：滚过列表的封面在 GPU 里还留着解码后的
-     纹理，blob URL 本身也占内存，而这时候用户根本看不到它们。 */
-  function dropCoverCache() {
-    for (const url of coverCache.values()) {
+  /* 放掉封面缓存。传入 keepUrls 时只清不在这个集合里的条目：
+     正在显示的 <img> 引用的 blob URL 不能 revoke，否则会裂图。
+     窗口最小化时由 app.js 把当前 DOM 里的 URL 收集进来。 */
+  function dropCoverCache(keepUrls) {
+    for (const [key, url] of coverCache) {
+      if (keepUrls && keepUrls.has(url)) continue;
       try {
         URL.revokeObjectURL(url);
       } catch {}
+      coverCache.delete(key);
     }
-    coverCache.clear();
   }
 
   MU.tags = { parse, coverUrl, dropCoverCache, parseID3v2, parseFLAC, parseMP4, parseOGG };

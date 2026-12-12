@@ -177,7 +177,7 @@
         this.closeBgPicker();
       });
 
-      const libItem = item('lib', '背景库…', '从壁纸引擎或本机导入，导入后归 Muonium 管');
+      const libItem = item('lib', '背景库…', '从壁纸引擎或本机导入，导入后归 Muonify 管');
       libItem.addEventListener('click', () => {
         this.closeBgPicker();
         if (MU.BgLibUI) {
@@ -229,15 +229,21 @@
       this.root.classList.toggle('has-media', !!path);
       if (!path) {
         MU.BgLayer.apply(host, cfg);
+        this.root.classList.remove('has-video-bg');
         return;
       }
-      MU.BgLayer.apply(host, cfg, {
-        autoplay: this.open,
+      // 视频背景只在音乐播放时才放；暂停时连 autoplay 也不留，避免它自己转起来
+      const playing = !!(this.open && MU.player && MU.player.playing);
+      const el = MU.BgLayer.apply(host, cfg, {
+        autoplay: playing,
         onError: () => {
           if (this.bgNote) this.bgNote.textContent = '这段视频解不了码，换 mp4(H.264) 或 webm 试试';
           this.root.classList.remove('has-media');
         },
       });
+      const isVideo = !!(el && el.tagName === 'VIDEO');
+      if (isVideo) el.autoplay = false;
+      this.root.classList.toggle('has-video-bg', isVideo);
     }
 
     setBgVideo(playing) {
@@ -312,6 +318,10 @@
       // 在线歌词是异步取的，比 player:track 晚到；到了要补渲染一次
       MU.bus.on('player:lyric', (t) => this.onLyric(t));
       MU.bus.on('player:time', ({ current, duration }) => this.onTime(current, duration));
+      // 暂停音乐时背景视频也停下；恢复播放再继续，别让视频自己空转
+      MU.bus.on('player:playstate', (playing) => {
+        if (this.open) this.setBgVideo(!!playing);
+      });
       MU.bus.on('ui:openLyrics', () => this.openStage());
     }
 
@@ -406,10 +416,11 @@
       }
       // 视频背景在隐藏状态会被浏览器挂起，打开时补一次播放
       this.applyBg();
-      this.setBgVideo(true);
+      this.setBgVideo(!!(MU.player && MU.player.playing));
       // 首次拿到歌曲时这一层还是隐藏的，解码波形要等真正打开再补
       if (this.wave) this.wave.retryPeaks();
       requestAnimationFrame(() => this.scrollToActive(true));
+      if (MU.rhythm) MU.rhythm.onOpen();
     }
 
     close() {
@@ -420,6 +431,7 @@
       document.body.classList.remove('lyr-open');
       // 收起后别让视频还在后台解码
       this.setBgVideo(false);
+      if (MU.rhythm) MU.rhythm.onClose();
     }
 
     toggle() {
@@ -428,6 +440,7 @@
     }
 
     async onTrack(track) {
+      if (MU.rhythm) MU.rhythm.onTrack(track);
       this.track = track;
       this.active = -2;
       this._curLine = -2;
@@ -537,6 +550,7 @@
         return;
       }
       this.renderLines(this.doc);
+      if (MU.rhythm) MU.rhythm.onLyrics(this.track, this.doc);
       // 打开时先按当前播放位置把高亮定好，否则暂停状态下没有「当前句」，
       // 行高也全是缩小版，滚动位置会按错的尺寸算。
       const t = (MU.player.audio.currentTime || 0) - (MU.state.lyricOffset || 0) / 1000;
@@ -546,8 +560,15 @@
       requestAnimationFrame(() => this.scrollToActive(true));
     }
 
+    /* 清空歌词时保留节奏覆盖层：它常驻在 stage 里，不能跟着歌词一起删 */
+    clearStage() {
+      for (const child of Array.from(this.stage.children)) {
+        if (child.id !== 'rhythm') child.remove();
+      }
+    }
+
     renderEmpty(title, desc) {
-      this.stage.replaceChildren();
+      this.clearStage();
       const wrap = U.el('div', { class: 'lyr__none' }, [
         U.el('strong', { text: title }),
         U.el('div', { text: desc }),
@@ -559,7 +580,7 @@
     }
 
     renderLines(doc) {
-      this.stage.replaceChildren();
+      this.clearStage();
       const scroller = U.el('div', { class: 'lyr__scroller' });
       this.lineEls = [];
       this.wordEls = [];
@@ -574,14 +595,15 @@
         const words = [];
 
         if (line.words && line.words.length) {
-          for (const w of line.words) {
+          line.words.forEach((w, k) => {
             const span = U.el('span', { class: 'lyr-w' });
             span.dataset.ch = w.text;
             span.textContent = w.text;
             span.style.setProperty('--p', '0');
+            span.style.setProperty('--i', String(k));
             main.appendChild(span);
             words.push({ el: span, t: w.t, d: w.d || 0.3 });
-          }
+          });
         } else {
           // split into characters so we can still do a karaoke sweep
           const chars = Array.from(line.text || '');
@@ -591,6 +613,8 @@
             span.dataset.ch = ch;
             span.textContent = ch;
             span.style.setProperty('--p', '0');
+            // 逐字入场动画按这个序号排延迟
+            span.style.setProperty('--i', String(k));
             main.appendChild(span);
             words.push({ el: span, t: line.time + k * per, d: per });
           });
@@ -664,6 +688,7 @@
           if (w._p !== 0) {
             w.el.style.setProperty('--p', '0');
             w._p = 0;
+            w._bumped = false;
             w.el.classList.remove('is-singing');
           }
         }
@@ -707,6 +732,28 @@
       });
     }
 
+    /** 唱到这个字：轻轻上浮再落回。
+        只做位移、不做缩放 —— scale 会让字形被光栅化后再缩放，边缘发虚，
+        同时挤压相邻字，看起来像在「抖」。两段缓动：上去快、回落慢，
+        比一条 overshoot 曲线更像自然的弹起。 */
+    _bumpWord(el) {
+      if (!el || typeof el.animate !== 'function') return;
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      try {
+        if (el._bump) el._bump.cancel();
+      } catch {}
+      // 幅度收在 0.09em：62px 的影院行约 5.6px，24px 的词云约 2.2px。
+      // 0.14em 以上在大字号上像「弹出去」，小字号又几乎看不见，两头都不自然。
+      el._bump = el.animate(
+        [
+          { transform: 'translateY(0)', offset: 0, easing: 'cubic-bezier(0.33, 1, 0.68, 1)' },
+          { transform: 'translateY(-0.09em)', offset: 0.4, easing: 'cubic-bezier(0.4, 0, 0.5, 1)' },
+          { transform: 'translateY(0)', offset: 1 },
+        ],
+        { duration: 260, fill: 'none' }
+      );
+    }
+
     paintWords(idx, t) {
       const words = this.wordEls[idx];
       if (!words) return;
@@ -725,6 +772,16 @@
         if (w._p == null || Math.abs(w._p - p) > 0.015) {
           w.el.style.setProperty('--p', p.toFixed(3));
           w._p = p;
+        }
+
+        // 唱到这个字的瞬间：往上跳一下（只跳一次，--p 回到 0 才允许再跳）。
+        // 阈值取 0.2 而不是刚跨过 0：字要先亮起来再弹，否则看到的是「暗字往上蹦」，
+        // 因果断了就显得生硬；0.2 大约是该字唱完 1/5，视觉上已经明显变亮。
+        // 必须写在 --p 之后：跳的时候该字的填充值已经是这一帧的，不会读到上一帧的旧值。
+        if (p <= 0) w._bumped = false;
+        else if (p >= 0.2 && p < 1 && !w._bumped) {
+          w._bumped = true;
+          this._bumpWord(w.el);
         }
         if (p > 0 && p < 1) {
           if (!w.el.classList.contains('is-singing')) w.el.classList.add('is-singing');

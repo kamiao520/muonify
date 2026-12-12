@@ -12,6 +12,9 @@
   z-index: 95;
   width: 232px;
   height: 32px;
+  /* 岛本身要能点（展开/搜索/播放），所以明确不参与窗口拖动；
+     标题栏其余部分加了 drag，拖它旁边的空白就能挪窗口 */
+  -webkit-app-region: no-drag;
   /* radius matches half-height in every state: the interpolation never has to
      cross a huge 999px value, which is what caused the square first frame */
   border-radius: 16px;

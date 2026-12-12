@@ -1,11 +1,11 @@
 @echo off
 chcp 65001 >nul
 setlocal
-set "SRC=%APPDATA%\Muonium\sources"
+set "SRC=%APPDATA%\Muonify\sources"
 set "PKG=https://github.com/MakcRe/KuGouMusicApi/archive/refs/tags/v1.6.0.tar.gz"
 
 echo.
-echo   Muonium 酷狗音源安装
+echo   Muonify 酷狗音源安装
 echo   --------------------------
 echo   目标目录: %SRC%
 echo.
@@ -51,10 +51,10 @@ if errorlevel 1 (
 echo.
 echo   装好了。
 echo.
-echo   打开 Muonium，点侧栏「音乐库」，在搜索框输入歌名，
+echo   打开 Muonify，点侧栏「音乐库」，在搜索框输入歌名，
 echo   结果会出现在「在线音源」分区。带 VIP 标记的需要酷狗会员。
 echo.
 echo   注意: 这个脚本不走沙箱，以完整权限运行。库和脚本都在你机器上，
-echo          Muonium 本身不内置也不分发。
+echo          Muonify 本身不内置也不分发。
 echo.
 pause

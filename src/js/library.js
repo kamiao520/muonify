@@ -13,6 +13,15 @@
   const HEAD_BYTES = 1024 * 1024;      // 1MB covers ID3 + FLAC comments + most PICTURE blocks
   const TAIL_BYTES = 256;
 
+  /* 元数据缓存：按「路径 + size + mtime」复用上次解析结果。
+     缓存只是加速层：对不上就重新读标签，删掉缓存也能完整重建。 */
+  const CACHE_VERSION = 1;
+  const CACHE_SAVE_MS = 800;
+  let metaCache = null;        // { version, entries: { [path]: entry } }
+  let cacheLoaded = false;
+  let cacheTimer = 0;
+  const cacheStats = { hits: 0, misses: 0, saves: 0 };
+
   const lib = {
     tracks: [],
     byId: new Map(),
@@ -35,6 +44,32 @@
   function extOf(name) {
     const i = name.lastIndexOf('.');
     return i < 0 ? '' : name.slice(i).toLowerCase();
+  }
+
+  /** 兼容两种扫描结果：旧通道给字符串，新通道给 { path, size, mtime } */
+  function normalizeScan(list) {
+    return (Array.isArray(list) ? list : [])
+      .map((x) => (typeof x === 'string' ? { path: x } : x))
+      .filter((x) => x && typeof x.path === 'string' && x.path);
+  }
+
+  /** 优先用带 size/mtime 的新扫描；主进程还是旧版时自动回退 */
+  async function scanLibrary(roots) {
+    if (api && api.scanEntries) {
+      try {
+        return normalizeScan(await api.scanEntries(roots));
+      } catch {}
+    }
+    return normalizeScan(await api.scan(roots));
+  }
+
+  /** 把扫描拿到的 size/mtime 挂到 track 上，供元数据缓存比对 */
+  function attachScan(track, entry) {
+    if (!track || !entry) return track;
+    const size = Number(entry.size);
+    const mtime = Number(entry.mtime);
+    if (Number.isFinite(size) && Number.isFinite(mtime)) track._meta = { size, mtime };
+    return track;
   }
 
   function makeTrack(path, name, file) {
@@ -116,7 +151,126 @@
     }
   }
 
+  /* ---------------- metadata cache ---------------- */
+
+  async function loadMetaCache() {
+    if (cacheLoaded) return metaCache;
+    cacheLoaded = true;
+    metaCache = { version: CACHE_VERSION, entries: {} };
+    if (!api || !api.loadLibraryCache) return metaCache;
+    try {
+      const raw = await api.loadLibraryCache();
+      if (raw && Number(raw.version) === CACHE_VERSION && raw.entries && typeof raw.entries === 'object') {
+        metaCache.entries = raw.entries;
+      }
+    } catch {}
+    return metaCache;
+  }
+
+  /** 缓存命中：size + mtime 都对得上才采用；侧车歌词不缓存，稍后重新读 */
+  function applyCacheEntry(track, entry) {
+    const meta = track && track._meta;
+    if (!entry || !meta) return false;
+    if (Number(entry.size) !== Number(meta.size) || Number(entry.mtime) !== Number(meta.mtime)) return false;
+    const str = (v) => (typeof v === 'string' ? v : '');
+    if (str(entry.title)) track.title = entry.title;
+    track.artist = str(entry.artist);
+    track.album = str(entry.album);
+    track.albumArtist = str(entry.albumArtist);
+    track.trackNo = entry.trackNo || '';
+    track.year = entry.year || '';
+    track.genre = str(entry.genre);
+    track.duration = Number(entry.duration) || 0;
+    track.coverPath = str(entry.coverPath);
+    track.cover = null;
+    const embedded = entry.lyricsSource === 'embedded';
+    track.lyricsRaw = embedded ? str(entry.lyricsRaw) : '';
+    track.lyricsSource = embedded ? 'embedded' : '';
+    track.parsed = true;
+    return true;
+  }
+
+  /** 解析完成后写一条缓存；封面另外落盘，缓存里只留路径 */
+  async function cacheTrack(track) {
+    const meta = track && track._meta;
+    if (!meta || !metaCache) return;
+    const entry = {
+      size: meta.size,
+      mtime: meta.mtime,
+      title: track.title || '',
+      artist: track.artist || '',
+      album: track.album || '',
+      albumArtist: track.albumArtist || '',
+      trackNo: track.trackNo || '',
+      year: track.year || '',
+      genre: track.genre || '',
+      duration: Number(track.duration) || 0,
+      lyricsSource: track.lyricsSource === 'embedded' ? 'embedded' : '',
+      lyricsRaw: track.lyricsSource === 'embedded' ? track.lyricsRaw || '' : '',
+      coverPath: track.coverPath || '',
+      coverName: '',
+    };
+    if (!entry.coverPath && track.cover && track.cover.data && api && api.saveLibraryCover) {
+      try {
+        const r = await api.saveLibraryCover(track.path, track.cover.mime || 'image/jpeg', track.cover.data);
+        if (r && r.ok && r.path) {
+          entry.coverPath = r.path;
+          entry.coverName = r.name || '';
+          track.coverPath = r.path;
+        }
+      } catch {}
+    } else if (entry.coverPath) {
+      const i = Math.max(entry.coverPath.lastIndexOf('\\'), entry.coverPath.lastIndexOf('/'));
+      entry.coverName = i >= 0 ? entry.coverPath.slice(i + 1) : entry.coverPath;
+    }
+    metaCache.entries[track.path] = entry;
+    scheduleCacheSave();
+  }
+
+  function scheduleCacheSave() {
+    // 并发 hydrate 时只保留一个计时器：第一次排上就够，hydrateAll 结束还会再存一次
+    if (!api || !api.saveLibraryCache || !metaCache || cacheTimer) return;
+    cacheTimer = setTimeout(() => {
+      cacheTimer = 0;
+      saveMetaCache();
+    }, CACHE_SAVE_MS);
+  }
+
+  /** 只保留当前库里的条目；文件删掉后对应缓存和封面文件一起消失 */
+  async function saveMetaCache() {
+    if (!metaCache || !api || !api.saveLibraryCache) return;
+    clearTimeout(cacheTimer);
+    cacheTimer = 0;
+    const entries = {};
+    for (const t of lib.tracks) {
+      if (!t || t.isDemo || t.file || !t.path || !t._meta) continue;
+      const e = metaCache.entries[t.path];
+      if (e) entries[t.path] = e;
+    }
+    metaCache.entries = entries;
+    try {
+      const r = await api.saveLibraryCache({ version: CACHE_VERSION, entries });
+      if (r && r.ok) cacheStats.saves++;
+    } catch {}
+    if (api.pruneLibraryCovers) {
+      const keep = Object.values(entries)
+        .map((e) => e.coverName)
+        .filter(Boolean);
+      api.pruneLibraryCovers(keep).catch(() => {});
+    }
+  }
+
   async function hydrate(track) {
+    const entry = metaCache && metaCache.entries ? metaCache.entries[track.path] : null;
+    if (applyCacheEntry(track, entry)) {
+      cacheStats.hits++;
+      /* 侧车歌词不进缓存：重新读一次，.lrc 改了能立即生效；
+         内嵌歌词随音频文件 mtime 失效，命中时可以放心复用。 */
+      await readLrc(track);
+      track.parsed = true;
+      return;
+    }
+    cacheStats.misses++;
     const { head, tail } = await readHead(track);
     if (head && head.byteLength > 0) {
       const tags = MU.tags.parse(head, track.ext, tail);
@@ -136,10 +290,12 @@
     // sidecar .lrc wins over embedded
     await readLrc(track);
     track.parsed = true;
+    await cacheTrack(track);
   }
 
   /** bounded-concurrency hydration so the UI stays responsive */
   async function hydrateAll(tracks, onProgress) {
+    await loadMetaCache();
     const CONCURRENCY = 6;
     let cursor = 0;
     let done = 0;
@@ -163,6 +319,7 @@
     }
 
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, worker));
+    await saveMetaCache();
   }
 
   /* ---------------- Electron path ---------------- */
@@ -176,17 +333,17 @@
     if (!api || !api.scan) return { added: 0 };
     lib.scanning = true;
     MU.bus.emit('library:scanstart', {});
-    const files = await api.scan(dirs);
+    const files = await scanLibrary(dirs);
     const known = new Set(lib.tracks.map((t) => t.path));
-    const fresh = files.filter((f) => !known.has(f) && AUDIO_EXT.has(extOf(f)));
-    const newTracks = fresh.map((f) => makeTrack(f, U.baseName(f)));
+    const fresh = files.filter((f) => !known.has(f.path) && AUDIO_EXT.has(extOf(f.path)));
+    const newTracks = fresh.map((f) => attachScan(makeTrack(f.path, U.baseName(f.path)), f));
     lib.tracks = lib.tracks.concat(newTracks);
     for (const t of newTracks) lib.byId.set(t.id, t);
 
     // record folder entries
     for (const d of dirs) {
       if (!MU.state.folders.some((f) => f.path === d)) {
-        MU.state.folders.push({ id: U.uid('fd'), path: d, name: U.baseName(d) || d, count: files.filter((x) => U.dirName(x) === d).length });
+        MU.state.folders.push({ id: U.uid('fd'), path: d, name: U.baseName(d) || d, count: files.filter((x) => U.dirName(x.path) === d).length });
       }
     }
     MU.store.save();
@@ -208,8 +365,10 @@
     if (!paths.length) return;
     lib.scanning = true;
     MU.bus.emit('library:scanstart', {});
-    const files = await api.scan(paths);
-    const tracks = files.filter((f) => AUDIO_EXT.has(extOf(f))).map((f) => makeTrack(f, U.baseName(f)));
+    const files = await scanLibrary(paths);
+    const tracks = files
+      .filter((f) => AUDIO_EXT.has(extOf(f.path)))
+      .map((f) => attachScan(makeTrack(f.path, U.baseName(f.path)), f));
     lib.tracks = tracks;
     lib.byId = new Map(tracks.map((t) => [t.id, t]));
     MU.bus.emit('library:changed', lib.tracks);
@@ -360,11 +519,15 @@
           title: t.album || '未知专辑',
           artist: t.albumArtist || t.artist || '未知歌手',
           cover: t.cover,
+          coverPath: t.coverPath || '',
           tracks: [],
           year: t.year,
         });
       }
-      map.get(key).tracks.push(t);
+      const album = map.get(key);
+      if (!album.cover && t.cover) album.cover = t.cover;
+      if (!album.coverPath && t.coverPath) album.coverPath = t.coverPath;
+      album.tracks.push(t);
     }
     return Array.from(map.values()).sort((a, b) => a.title.localeCompare(b.title, 'zh'));
   }
@@ -373,9 +536,11 @@
     const map = new Map();
     for (const t of lib.tracks) {
       const name = t.artist || '未知歌手';
-      if (!map.has(name)) map.set(name, { name, tracks: [], cover: t.cover });
-      map.get(name).tracks.push(t);
-      if (!map.get(name).cover && t.cover) map.get(name).cover = t.cover;
+      if (!map.has(name)) map.set(name, { name, tracks: [], cover: t.cover, coverPath: t.coverPath || '' });
+      const artist = map.get(name);
+      if (!artist.cover && t.cover) artist.cover = t.cover;
+      if (!artist.coverPath && t.coverPath) artist.coverPath = t.coverPath;
+      artist.tracks.push(t);
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh'));
   }
@@ -422,7 +587,7 @@
     return out;
   }
 
-  function rememberRemote(track) {
+  function snapshotRemote(track) {
     if (!track || !track.isRemote || !track.id) return;
     if (!MU.state.remoteTracks || typeof MU.state.remoteTracks !== 'object') MU.state.remoteTracks = {};
     MU.state.remoteTracks[track.id] = {
@@ -437,6 +602,18 @@
       raw: slimRaw(track.raw),
       savedAt: Date.now(),
     };
+  }
+
+  function rememberRemote(track) {
+    if (!track || !track.isRemote || !track.id) return;
+    snapshotRemote(track);
+    pruneRemote();
+  }
+
+  /** 整批入队时先存快照：没播放过的歌没有快照，重启后队列会缩水 */
+  function rememberRemotes(tracks) {
+    if (!Array.isArray(tracks)) return;
+    for (const t of tracks) snapshotRemote(t);
     pruneRemote();
   }
 
@@ -577,11 +754,20 @@
     recentTracks,
     findTrack,
     rememberRemote,
+    rememberRemotes,
     pruneRemote,
     dropOrphanRemote,
     isLiked,
     toggleLike,
     removeFolder,
     hydrate,
+    // 诊断用：命中/未命中/落盘次数与缓存条目数
+    cacheStats: () => ({
+      hits: cacheStats.hits,
+      misses: cacheStats.misses,
+      saves: cacheStats.saves,
+      entries: metaCache ? Object.keys(metaCache.entries).length : 0,
+      loaded: cacheLoaded,
+    }),
   };
 })();

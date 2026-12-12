@@ -52,6 +52,19 @@
     return Math.min(b, Math.max(a, v));
   }
 
+  /* 文件体积：小于 1MB 用 KB，再往上用 MB / GB。
+     一位小数就够，设置页里没人需要 48.237MB 这种精度。 */
+  function fmtSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return '0 MB';
+    if (n < 1024) return n + ' B';
+    const kb = n / 1024;
+    if (kb < 1024) return (kb < 10 ? kb.toFixed(1) : Math.round(kb)) + ' KB';
+    const mb = kb / 1024;
+    if (mb < 1024) return (mb < 10 ? mb.toFixed(1) : Math.round(mb)) + ' MB';
+    return (mb / 1024).toFixed(2) + ' GB';
+  }
+
   function debounce(fn, ms) {
     let t = 0;
     return function () {
@@ -189,9 +202,34 @@
     return frag;
   }
 
+  /* 平台没给封面时用的占位图：按 id 算一个固定色相，放首字 + 音符水印。
+     以前这里直接回落到 app 图标，一条街的歌都顶同一张 logo，很像没加载完；
+     现在生成一张 data-URI，和列表里的占位是同一套语言。 */
+  function artPlaceholder(track, size = 320) {
+    const title = String((track && (track.title || track.name)) || '?');
+    const ch = (Array.from(title)[0] || '?').toUpperCase();
+    const key = String((track && track.id) || title);
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) % 360;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 320 320">
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="0.7" y2="1">
+          <stop offset="0" stop-color="hsl(${h} 46% 42%)"/><stop offset="1" stop-color="hsl(${(h + 34) % 360} 42% 20%)"/>
+        </linearGradient>
+      </defs>
+      <rect width="320" height="320" fill="url(#g)"/>
+      <text x="160" y="176" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="150"
+            font-weight="700" fill="rgba(255,255,255,0.9)" opacity="0.92">${ch.replace(/[<>&]/g, '')}</text>
+      <g transform="translate(252 252)" fill="rgba(255,255,255,0.28)">
+        <circle cx="0" cy="26" r="14"/><rect x="11" y="0" width="6" height="30" rx="3"/>
+      </g>
+    </svg>`;
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
+
   function artUrl(track) {
     const url = MU.tags && MU.tags.coverUrl ? MU.tags.coverUrl(track) : '';
-    return url || 'assets/logo.png';
+    return url || artPlaceholder(track);
   }
 
   /**
@@ -230,7 +268,9 @@
     esc,
     highlight,
     artUrl,
+    artPlaceholder,
     qualityOf,
+    fmtSize,
   };
   MU.bus = new Bus();
 })();

@@ -3,10 +3,10 @@
 /* ============================================================
    酷狗扫码登录（仅本地）
 
-   用途：把你自己账号的 token 存到本机，让 Muonium 的酷狗音源
+   用途：把你自己账号的 token 存到本机，让 Muonify 的酷狗音源
    能读你的歌单、播会员歌曲。
 
-   - token 只写到 %APPDATA%\Muonium\sources\.kugou-session.json
+   - token 只写到 %APPDATA%\Muonify\sources\.kugou-session.json
    - 不上传，不埋点，不发任何第三方
    - 想撤销：删掉那个文件，或在酷狗客户端里退出登录
 
@@ -20,7 +20,7 @@ const crypto = require('node:crypto');
 const { exec } = require('node:child_process');
 const { createRequire } = require('node:module');
 
-const SRC_DIR = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Muonium', 'sources');
+const SRC_DIR = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Muonify', 'sources');
 const SESSION_FILE = path.join(SRC_DIR, '.kugou-session.json');
 
 // 库装在 sources 目录里，从那里解析依赖
@@ -168,7 +168,7 @@ function openFile(p) {
         console.log('      会员: ' + (isVip ? '是' : '否（VIP 歌仍会取不到流）'));
       } catch {}
 
-      console.log('\n  回到 Muonium 重新搜索即可。\n');
+      console.log('\n  回到 Muonify 重新搜索即可。\n');
       process.exit(0);
     }
   }

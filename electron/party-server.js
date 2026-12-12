@@ -73,7 +73,7 @@ class PartyServer {
     this.port = 0;
     this.clients = new Set();
     this.state = null;   // last broadcast playback state
-    this.roomName = 'Muonium 房间';
+    this.roomName = 'Muonify 房间';
   }
 
   start(port) {
@@ -84,7 +84,7 @@ class PartyServer {
       }
       this.server = http.createServer((req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Muonium party room is running.\n');
+        res.end('Muonify party room is running.\n');
       });
 
       this.server.on('upgrade', (req, socket) => this.handleUpgrade(req, socket));

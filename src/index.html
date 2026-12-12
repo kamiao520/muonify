@@ -4,12 +4,13 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: media: blob:; img-src 'self' data: media: blob: https:; media-src 'self' media: blob: file: https:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss: http: https: data: media:;" />
-<title>Muonium</title>
+<title>Muonify</title>
 <link rel="stylesheet" href="css/tokens.css" />
 <link rel="stylesheet" href="css/glass.css" />
 <link rel="stylesheet" href="css/app.css" />
 <link rel="stylesheet" href="css/island.css" />
 <link rel="stylesheet" href="css/lyrics.css" />
+<link rel="stylesheet" href="css/rhythm.css" />
 </head>
 <body>
 
@@ -46,6 +47,7 @@
     <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M4.6 9.2h4.6V4.6M19.4 9.2h-4.6V4.6M4.6 14.8h4.6v4.6M19.4 14.8h-4.6v4.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 6 8.5 12l6 6M8.8 12H20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="18" cy="12" r="1.5" fill="currentColor"/></symbol>
     <symbol id="i-plus-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 8.3v7.4M8.3 12h7.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
     <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3.5l1.7 4.9 4.9 1.7-4.9 1.7L12 16.7l-1.7-4.9L5.4 10l4.9-1.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M18.6 15.4l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" fill="currentColor"/></symbol>
@@ -76,21 +78,16 @@
     <div class="tb-left drag">
       <div class="brand">
         <span class="brand__mark">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <defs><linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="var(--accent)"/><stop offset="100%" stop-color="var(--accent-2)"/>
-            </linearGradient></defs>
-            <path d="M12 2.6 21.4 8v8L12 21.4 2.6 16V8z" fill="none" stroke="url(#brandGrad)" stroke-width="1.5"/>
-            <circle cx="12" cy="12" r="2.6" fill="url(#brandGrad)"/>
-          </svg>
+          <img src="assets/logo-sm.png" alt="" draggable="false">
         </span>
-        <span class="brand__name">Muonium</span>
+        <span class="brand__name">Muonify</span>
       </div>
     </div>
 
     <div class="tb-center drag" id="island-slot"></div>
 
-    <div class="tb-right no-drag">
+    <!-- 这一列右侧有大量空白：只有按钮本身设 no-drag，空白跟着标题栏一起可拖 -->
+    <div class="tb-right">
       <button class="tb-btn" id="btn-theme" title="切换明暗主题"><svg class="ic"><use href="#i-moon"/></svg></button>
       <button class="tb-btn" id="btn-party" title="一起听"><svg class="ic"><use href="#i-users"/></svg></button>
       <div class="tb-sep"></div>
@@ -100,6 +97,9 @@
       <button class="tb-btn tb-btn--win tb-btn--close" id="win-close" title="关闭"><svg class="ic"><use href="#i-close"/></svg></button>
     </div>
   </header>
+
+  <!-- 标题栏与内容之间的缝隙 + 侧栏/内容顶部留白：这条透明带负责让它们也能拖窗口 -->
+  <div class="top-drag" aria-hidden="true"></div>
 
   <!-- 全屏时唯一的退出入口：标题栏藏了，总得留个能点的地方 -->
   <button class="full-exit no-drag" id="full-exit" title="退出全屏（Esc）" hidden>
@@ -113,8 +113,6 @@
       <nav class="rail__nav">
         <div class="rail__label">浏览</div>
         <button class="rail__item is-active" data-view="home"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></button>
-        <button class="rail__item" data-view="library"><svg class="ic"><use href="#i-library"/></svg><span>音乐库</span></button>
-        <button class="rail__item" data-view="playlists"><svg class="ic"><use href="#i-playlist"/></svg><span>歌单</span></button>
         <button class="rail__item" data-view="online"><svg class="ic"><use href="#i-disc"/></svg><span>在线歌单</span></button>
         <button class="rail__item" data-view="party"><svg class="ic"><use href="#i-users"/></svg><span>一起听</span></button>
       </nav>
@@ -125,6 +123,13 @@
         <div class="rail__account" id="rail-account" hidden></div>
         <button class="rail__item" data-view="recent"><svg class="ic"><use href="#i-clock"/></svg><span>最近播放</span></button>
         <button class="rail__item" data-view="liked"><svg class="ic"><use href="#i-heart"/></svg><span>我喜欢的</span></button>
+      </nav>
+
+      <!-- 本地库两项：没有本地文件时整组收起，免得在线用户以为「音乐库」里该有歌 -->
+      <nav class="rail__nav" id="rail-local" hidden>
+        <div class="rail__label">本地</div>
+        <button class="rail__item" data-view="library"><svg class="ic"><use href="#i-library"/></svg><span>音乐库</span></button>
+        <button class="rail__item" data-view="playlists"><svg class="ic"><use href="#i-playlist"/></svg><span>专辑与歌手</span></button>
       </nav>
 
       <nav class="rail__nav rail__folders" id="rail-folders">
@@ -166,6 +171,7 @@
         <div class="pb-line">
           <span class="pb-artist truncate" id="pb-artist">添加一个音乐文件夹开始</span>
           <span class="pb-quality" id="pb-quality" hidden></span>
+          <button class="pb-speed" id="pb-speed" title="播放速度">1.0×</button>
         </div>
       </div>
       <button class="icon-btn pb-like" id="pb-like" title="喜欢"><svg class="ic"><use href="#i-heart"/></svg></button>
@@ -208,7 +214,7 @@
   <div class="island__inner">
     <div class="island__idle">
       <span class="island__logo"><svg class="ic"><use href="#i-note"/></svg></span>
-      <span class="island__track truncate" id="island-track">Muonium</span>
+      <span class="island__track truncate" id="island-track">Muonify</span>
       <span class="island__bars"><i></i><i></i><i></i><i></i></span>
     </div>
 
@@ -260,6 +266,7 @@
       <button class="icon-btn" id="lyr-close" title="收起"><svg class="ic"><use href="#i-chevron-down"/></svg></button>
       <div class="lyr__styles" id="lyr-styles"></div>
     </div>    <div class="lyr__top-right">
+      <button class="icon-btn" id="lyr-rhythm-btn" title="节奏画面"><svg class="ic"><use href="#i-note"/></svg></button>
       <div class="lyr__bgpick" id="lyr-bgpick"></div>
       <button class="icon-btn" id="lyr-theme" title="主题"><svg class="ic"><use href="#i-sparkle"/></svg></button>
       <button class="icon-btn" id="lyr-full" title="全屏（F11）"><svg class="ic"><use href="#i-expand"/></svg></button>
@@ -267,7 +274,11 @@
   </header>
 
   <div class="lyr__body">
-    <div class="lyr__stage" id="lyr-stage" data-style="classic"></div>
+    <div class="lyr__stage" id="lyr-stage" data-style="classic">
+      <div class="rhythm" id="rhythm" hidden>
+        <canvas id="rhythm-canvas"></canvas>
+      </div>
+    </div>
     <aside class="lyr__side">
       <img class="lyr__cover" id="lyr-cover" alt="" />
       <div class="lyr__meta">
@@ -338,6 +349,8 @@
 <script src="js/wave.js"></script>
 <script src="js/bg-layer.js"></script>
 <script src="js/bg-lib.js"></script>
+<script src="js/beat-grid.js"></script>
+<script src="js/rhythm-view.js"></script>
 <script src="js/lyrics-view.js"></script>
 <script src="js/source.js"></script>
 <script src="js/source-panel.js"></script>

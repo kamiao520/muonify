@@ -1,38 +1,79 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" preserveAspectRatio="xMidYMid meet">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="g" x1="0.15" y1="0" x2="0.85" y2="1">
-      <stop offset="0%" stop-color="#9d8bff"/>
-      <stop offset="52%" stop-color="#b47bff"/>
-      <stop offset="100%" stop-color="#ff6ba8"/>
+    <clipPath id="clip-clay"><rect width="512" height="512" rx="116"/></clipPath>
+    <linearGradient id="spec-clay" gradientUnits="userSpaceOnUse" x1="150" y1="220" x2="362" y2="220">
+      <stop offset="0" stop-color="#2fa7b6"/>
+      <stop offset="0.34" stop-color="#4cb6c4"/>
+      <stop offset="0.62" stop-color="#ce5c86"/>
+      <stop offset="0.82" stop-color="#d07f52"/>
+      <stop offset="1" stop-color="#c68a3c"/>
     </linearGradient>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.6" y2="1">
-      <stop offset="0%" stop-color="#1b1b26"/>
-      <stop offset="55%" stop-color="#101018"/>
-      <stop offset="100%" stop-color="#07070b"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.55">
-      <stop offset="0%" stop-color="#8b7bff" stop-opacity="0.42"/>
-      <stop offset="100%" stop-color="#8b7bff" stop-opacity="0"/>
+    <radialGradient id="light-clay" cx="0.5" cy="0.24" r="0.8">
+      <stop offset="0" stop-color="#000" stop-opacity="0"/>
+      <stop offset="0.62" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.13"/>
     </radialGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16"/>
-      <stop offset="46%" stop-color="#ffffff" stop-opacity="0.02"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    <linearGradient id="edge-clay" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#000" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.28900000000000003"/>
     </linearGradient>
+    <filter id="soft-clay" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <filter id="grain-clay" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.42"/></feComponentTransfer>
+    </filter>
+    <!-- 字母上缘的暗带：整块白色减去「下移的自己」，只剩贴着上内缘的一条 -->
+    <mask id="mTop-clay">
+      <path d="M166 272L166 164L256 256L346 164L346 272" fill="none" stroke-width="38" stroke-linejoin="miter" stroke-miterlimit="8" stroke-linecap="butt" stroke="#fff"/>
+      <path d="M166 272L166 164L256 256L346 164L346 272" fill="none" stroke-width="38" stroke-linejoin="miter" stroke-miterlimit="8" stroke-linecap="butt" stroke="#000" transform="translate(0,12)"/>
+    </mask>
+    <mask id="mBot-clay">
+      <path d="M166 272L166 164L256 256L346 164L346 272" fill="none" stroke-width="38" stroke-linejoin="miter" stroke-miterlimit="8" stroke-linecap="butt" stroke="#fff"/>
+      <path d="M166 272L166 164L256 256L346 164L346 272" fill="none" stroke-width="38" stroke-linejoin="miter" stroke-miterlimit="8" stroke-linecap="butt" stroke="#000" transform="translate(0,-12)"/>
+    </mask>
+    <clipPath id="cupL-clay"><rect x="120" y="258" width="92" height="112" rx="30"/></clipPath>
+    <clipPath id="cupR-clay"><rect x="300" y="258" width="92" height="112" rx="30"/></clipPath>
   </defs>
 
-  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
-  <rect width="512" height="512" rx="116" fill="url(#glow)"/>
+  <g clip-path="url(#clip-clay)">
+    <rect width="512" height="512" fill="#d8cbb6"/>
+    <rect width="512" height="512" fill="url(#light-clay)"/>
+    <rect width="512" height="512" filter="url(#grain-clay)" opacity="0.9"/>
+    <rect x="2" y="2" width="508" height="508" rx="114" fill="none" stroke="url(#edge-clay)" stroke-width="4"/>
+  </g>
 
-  <!-- hex plate, echoes the molecule motif -->
-  <path d="M256 78 L406.5 165 V339 L256 426 L105.5 339 V165 Z"
-        fill="none" stroke="url(#g)" stroke-width="13" stroke-linejoin="round" opacity="0.92"/>
+  <!-- 耳罩：实心墨块 + 贴内缘的暗带（上）/亮带（下），读作「按进去的凹槽」 -->
+  <g>
+    <rect x="120" y="258" width="92" height="112" rx="30" fill="#191512"/>
+    <g clip-path="url(#cupL-clay)">
+      <rect x="120" y="244" width="92" height="112" rx="30" fill="none" stroke="#000" stroke-width="26"
+            opacity="0.3816" filter="url(#soft-clay)"/>
+      <rect x="120" y="272" width="92" height="112" rx="30" fill="none" stroke="#fff" stroke-width="20"
+            opacity="0.18760000000000002" filter="url(#soft-clay)"/>
+    </g>
+    <rect x="139" y="300" width="54" height="32" rx="16" fill="#efe7d8"/>
+    <rect x="139" y="300" width="54" height="32" rx="16" fill="none" stroke="#000" stroke-width="10"
+          opacity="0.18" filter="url(#soft-clay)" clip-path="url(#cupL-clay)"/>
+  </g>
+  <g>
+    <rect x="300" y="258" width="92" height="112" rx="30" fill="#191512"/>
+    <g clip-path="url(#cupR-clay)">
+      <rect x="300" y="244" width="92" height="112" rx="30" fill="none" stroke="#000" stroke-width="26"
+            opacity="0.3816" filter="url(#soft-clay)"/>
+      <rect x="300" y="272" width="92" height="112" rx="30" fill="none" stroke="#fff" stroke-width="20"
+            opacity="0.18760000000000002" filter="url(#soft-clay)"/>
+    </g>
+    <rect x="319" y="300" width="54" height="32" rx="16" fill="#efe7d8"/>
+    <rect x="319" y="300" width="54" height="32" rx="16" fill="none" stroke="#000" stroke-width="10"
+          opacity="0.18" filter="url(#soft-clay)" clip-path="url(#cupR-clay)"/>
+  </g>
 
-  <!-- eighth note -->
-  <circle cx="222" cy="330" r="30" fill="url(#g)"/>
-  <rect x="243" y="158" width="14" height="176" rx="7" fill="url(#g)"/>
-  <path d="M257 158 q62 16 62 62 q-6 -34 -62 -40 Z" fill="url(#g)"/>
-  <circle cx="302" cy="252" r="16" fill="url(#g)" opacity="0.55"/>
-
-  <rect width="512" height="512" rx="116" fill="url(#sheen)"/>
+  <!-- 字母：色谱 + 上缘暗带（遮挡）+ 下缘亮带（受光） -->
+  <path d="M166 272L166 164L256 256L346 164L346 272" fill="none" stroke-width="38" stroke-linejoin="miter" stroke-miterlimit="8" stroke-linecap="butt" stroke="url(#spec-clay)"/>
+  <rect width="512" height="512" fill="#000" opacity="0.3144" mask="url(#mTop-clay)" filter="url(#soft-clay)"/>
+  <rect width="512" height="512" fill="#fff" opacity="0.24080000000000001" mask="url(#mBot-clay)" filter="url(#soft-clay)"/>
 </svg>

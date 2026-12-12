@@ -1,7 +1,7 @@
 /* ============================================================
    source-panel.js — 音源面板（登录 / 首选音源）
 
-   版式是 Muonium 自己的：顶部一排会伸缩的音源徽标——未选中时只剩
+   版式是 Muonify 自己的：顶部一排会伸缩的音源徽标——未选中时只剩
    一个圆，选中后展开成「圆 + 名称」的胶囊（沿用灵动岛那套伸缩语感），
    下面一张单卡承载登录 / 账号 / 安装说明，而不是左右两栏。
 
@@ -30,7 +30,7 @@
   const TICK_LIMIT = 90; // 约 3 分钟，和二维码有效期对齐
 
   /* 各家的图形标识：用描边的音乐语义图形，白线压在品牌色圆底上，
-     和 Muonium 自己的图标集（线条 + 圆角端点）是同一套语言。
+     和 Muonify 自己的图标集（线条 + 圆角端点）是同一套语言。
      不做商标复刻，只求一眼分得出：耳机 / 云 / 音符 / 气泡 / 声波。 */
   const S = 'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"';
   const LOGOS = {
@@ -85,7 +85,7 @@
     const st = {
       list: [],       // 已安装插件
       selected: '',
-      active: (MU.state && MU.state.sourceActive) || '',
+      active: (MU.state && MU.state.sourceActive) || (MU.sources && MU.sources.activeId && MU.sources.activeId()) || '',
       status: {},     // id -> loginStatus
       qr: null,       // { id, key, data, hint, state, error }
       timer: 0,
@@ -102,7 +102,7 @@
     const head = U.el('div', { class: 'srcpanel__head' });
     const titleBox = U.el('div', { class: 'srcpanel__titles' });
     titleBox.appendChild(U.el('div', { class: 'srcpanel__title', text: '音源' }));
-    titleBox.appendChild(U.el('div', { class: 'srcpanel__sub', text: '登录自己的账号 · 选一个首选音源' }));
+    titleBox.appendChild(U.el('div', { class: 'srcpanel__sub', text: '登录账号 · 切换当前音源（首页、搜索、歌单和喜欢都跟着换）' }));
     const done = U.el('button', { class: 'srcpanel__done', text: '完成' });
     head.append(titleBox, done);
 
@@ -114,7 +114,7 @@
     layer.append(glow, panel);
     document.body.appendChild(layer);
 
-    /* 面板底光跟着当前封面主色走 —— 这是 Muonium 的取色语言，
+    /* 面板底光跟着当前封面主色走 —— 这是 Muonify 的取色语言，
        不给每家平台配一块死色；品牌色只出现在徽标和卡片边缘。 */
     try {
       const cur = MU.player && MU.player.current;
@@ -229,12 +229,126 @@
       row.append(badge, txt);
 
       if (st.active === id) {
-        const pill = U.el('div', { class: 'srccard__primary', text: '首选' });
+        const pill = U.el('div', { class: 'srccard__primary', text: '当前' });
         pill.style.color = `color-mix(in srgb, ${b.color} 68%, #fff 32%)`;
         pill.style.background = `color-mix(in srgb, ${b.color} 20%, transparent)`;
         row.appendChild(pill);
       }
       return row;
+    }
+
+    /* 登录卡：二维码 / 浏览器授权 / 先填 Client ID 三种形态 */
+    function loginBody(id) {
+      const q = st.qr;
+      if (q && q.id === id && q.needClientId) return clientIdBody(id);
+      if (q && q.id === id && q.mode === 'browser') return browserBody(id);
+      return qrBody(id);
+    }
+
+    function clientIdBody(id) {
+      const box = U.el('div', { class: 'srccard__qrbox' });
+      const frame = U.el('div', { class: 'srccard__qr is-browser' });
+      frame.appendChild(badgeEl(id, installedOf(id), 'srccard__qrbadge'));
+      box.appendChild(frame);
+
+      const tip = U.el('div', { class: 'srccard__qrtip' });
+      tip.appendChild(U.el('div', { class: 'srccard__lead', text: '还差一个 Client ID' }));
+      tip.appendChild(
+        U.el('div', {
+          class: 'srccard__state',
+          text: st.qr.hint || '在 developer.spotify.com 建应用后，把 Client ID 粘到这里',
+        })
+      );
+      const input = U.el('input', {
+        class: 'srccard__input',
+        placeholder: 'Spotify Client ID',
+        value: st.qr.clientId || '',
+        spellcheck: 'false',
+      });
+      const btn = U.el('button', { class: 'srcbtn is-strong srccard__inlinebtn', text: '保存并授权' });
+      btn.addEventListener('click', () => {
+        const v = String(input.value || '').trim();
+        if (!v) {
+          input.focus();
+          return;
+        }
+        startLogin(id, true, { clientId: v });
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') btn.click();
+      });
+      tip.appendChild(input);
+      tip.appendChild(btn);
+      tip.appendChild(
+        U.el('div', {
+          class: 'srccard__acchint',
+          text: 'Redirect URI 要填 http://127.0.0.1:47478/callback；Client ID 只存在本机音源目录。',
+        })
+      );
+      box.appendChild(tip);
+      return box;
+    }
+
+    function browserBody(id) {
+      const box = U.el('div', { class: 'srccard__qrbox' });
+      const frame = U.el('div', { class: 'srccard__qr is-browser' });
+      frame.appendChild(badgeEl(id, installedOf(id), 'srccard__qrbadge'));
+      box.appendChild(frame);
+
+      const tip = U.el('div', { class: 'srccard__qrtip' });
+      tip.appendChild(
+        U.el('div', { class: 'srccard__lead', text: st.qr.hint || '在浏览器完成 Spotify 授权' })
+      );
+      const stateLine = U.el('div', { class: 'srccard__state' });
+      const q = st.qr.state;
+      const map = {
+        loading: '正在启动授权…',
+        pending: '等待浏览器授权…',
+        done: '登录成功',
+        expired: '授权超时，请重新发起',
+        error: st.qr.error || '授权失败',
+      };
+      stateLine.textContent = map[q] || map.pending;
+      stateLine.classList.toggle('is-err', q === 'error' || q === 'expired');
+      stateLine.classList.toggle('is-ok', q === 'done');
+      tip.appendChild(stateLine);
+
+      const open = U.el('button', { class: 'srcbtn srccard__inlinebtn', text: '在浏览器打开授权页' });
+      open.addEventListener('click', () => {
+        if (st.qr && st.qr.url && api && api.openExternal) api.openExternal(st.qr.url);
+      });
+      tip.appendChild(open);
+
+      const edit = U.el('button', { class: 'srcbtn is-quiet srccard__inlinebtn', text: '修改 Client ID' });
+      edit.addEventListener('click', () => {
+        if (st.qr && st.qr.key && api && api.sources && api.sources.loginCancel) {
+          api.sources.loginCancel(id, st.qr.key).catch(() => {});
+        }
+        st.qr = {
+          id,
+          state: 'need-client-id',
+          mode: '',
+          data: '',
+          url: '',
+          hint: '',
+          key: '',
+          error: '',
+          needClientId: true,
+          clientId: '',
+        };
+        renderCard();
+      });
+      tip.appendChild(edit);
+
+      if (q === 'pending') {
+        const steps = U.el('div', { class: 'srccard__steps' });
+        for (const t of ['浏览器会打开 Spotify 授权页', '登录并点「同意」', '回来后自动完成登录']) {
+          steps.appendChild(U.el('div', { class: 'srccard__step', text: t }));
+        }
+        tip.appendChild(steps);
+      }
+      box.appendChild(tip);
+      return box;
     }
 
     function qrBody(id) {
@@ -291,7 +405,7 @@
       box.appendChild(
         U.el('div', {
           class: 'srccard__acchint',
-          text: '登录态只写在本机音源目录，Muonium 不留副本，也不上传。',
+          text: '登录态只写在本机音源目录，Muonify 不留副本，也不上传。',
         })
       );
       return box;
@@ -302,7 +416,7 @@
       // 五家之外的插件也要能正确叫出名字，不能拿 id 顶
       const label = (inst && inst.name) || (k && k.name) || id;
       const box = U.el('div', { class: 'srccard__how' });
-      box.appendChild(U.el('div', { class: 'srccard__howlead', text: `Muonium 不内置${label}的取流代码` }));
+      box.appendChild(U.el('div', { class: 'srccard__howlead', text: `Muonify 不内置${label}的取流代码` }));
       const ol = U.el('ol', { class: 'srccard__ol' });
       for (const t of [
         '点下面「打开音源目录」',
@@ -330,13 +444,24 @@
       card.classList.toggle('is-missing', !inst);
       card.classList.toggle('is-logged', !!(inst && st.status[id] && st.status[id].loggedIn));
 
-      card.appendChild(cardHead(id, inst));
+      const head = cardHead(id, inst);
+      card.appendChild(head);
+      // Spotify 播放能力还没做：把预期写在卡片上，别让人以为登录后就能在这里出声
+      if (id === 'spotify') {
+        card.appendChild(
+          U.el('div', {
+            class: 'srccard__acchint',
+            style: 'margin:10px 0 0',
+            text: 'Spotify 播放还在捣鼓中，先支持登录、歌单和喜欢，期待后续版本更新',
+          })
+        );
+      }
 
       const body = U.el('div', { class: 'srccard__body' });
       const s = inst ? st.status[id] || {} : null;
       if (!inst) body.appendChild(howBody(id, null));
       else if (s.loggedIn) body.appendChild(accBody(id));
-      else if (inst.hasLogin) body.appendChild(qrBody(id));
+      else if (inst.hasLogin) body.appendChild(loginBody(id));
       else {
         // 已经装了、只是不需要登录：别再给它看安装步骤
         const box = U.el('div', { class: 'srccard__how' });
@@ -361,12 +486,16 @@
       foot.appendChild(openDir);
 
       if (inst && inst.hasLogin && !s.loggedIn) {
-        const again = U.el('button', {
-          class: 'srcbtn',
-          text: st.qr && st.qr.state === 'expired' ? '重新获取二维码' : '换一张二维码',
-        });
-        again.addEventListener('click', () => startLogin(id, true));
-        foot.appendChild(again);
+        const needClientId = !!(st.qr && st.qr.id === id && st.qr.needClientId);
+        if (!needClientId) {
+          let text = st.qr && st.qr.state === 'expired' ? '重新获取二维码' : '换一张二维码';
+          if (st.qr && st.qr.id === id && st.qr.mode === 'browser') {
+            text = st.qr.state === 'expired' ? '重新发起授权' : '重新打开授权页';
+          }
+          const again = U.el('button', { class: 'srcbtn', text });
+          again.addEventListener('click', () => startLogin(id, true));
+          foot.appendChild(again);
+        }
       }
 
       if (inst && s.loggedIn) {
@@ -387,6 +516,9 @@
           if (r && r.ok) {
             st.status[id] = { loggedIn: false };
             st.qr = null;
+            // 账号换了，缓存里那份「已喜欢」就不能再当真
+            if (MU.sources && MU.sources.invalidateLiked) MU.sources.invalidateLiked(id);
+            if (MU.bus) MU.bus.emit('source:active', { sourceId: st.active, changed: false });
             renderTabs();
             renderCard();
             say('已退出登录，本机的登录文件已删除');
@@ -402,36 +534,29 @@
         const isPrimary = st.active === id;
         const primary = U.el('button', {
           class: 'srcbtn is-strong' + (isPrimary ? ' is-on' : ''),
-          text: isPrimary ? '当前首选' : '设为首选音源',
+          text: isPrimary ? '当前音源' : '切换到这家',
         });
         primary.disabled = isPrimary;
         primary.addEventListener('click', () => {
-          setActive(id);
+          switchTo(id);
           renderTabs();
           renderCard();
-          say(`搜索时只用${inst.name || id}`);
         });
         foot.appendChild(primary);
       }
       card.appendChild(foot);
-
-      if (st.active) {
-        const all = U.el('button', { class: 'srccard__all', text: '切回「全部音源」' });
-        all.addEventListener('click', () => {
-          setActive('');
-          renderTabs();
-          renderCard();
-          say('搜索时使用全部已安装音源');
-        });
-        card.appendChild(all);
-      }
     }
 
     /* ---------------- 行为 ---------------- */
-    function setActive(id) {
+    /** 切当前音源：首页、搜索、在线歌单、「我喜欢」、侧栏账号都只显示这一家 */
+    function switchTo(id) {
       st.active = id || '';
-      MU.state.sourceActive = st.active;
-      if (MU.store && MU.store.save) MU.store.save();
+      if (MU.sources && MU.sources.setActive) MU.sources.setActive(st.active);
+      else {
+        MU.state.sourceActive = st.active;
+        if (MU.store && MU.store.save) MU.store.save();
+      }
+      say(`当前音源：${(installedOf(id) || {}).name || id}`);
     }
 
     function select(id) {
@@ -445,13 +570,15 @@
       clearNote();
       st.selected = id;
       st.qr = null;
+      // 已经登录过的音源，点它的标签就直接切过去——切音源不该要三步
+      if (st.status[id] && st.status[id].loggedIn && st.active !== id) switchTo(id);
       renderTabs();
       renderCard();
       const inst = installedOf(id);
       if (inst && inst.hasLogin && !(st.status[id] && st.status[id].loggedIn)) startLogin(id, false);
     }
 
-    async function startLogin(id, force) {
+    async function startLogin(id, force, opts) {
       if (!api || !api.sources || !api.sources.loginStart) {
         say('桌面版才有扫码登录');
         return;
@@ -459,10 +586,21 @@
       if (st.busy && !force) return;
       st.busy = true;
       stopPoll();
-      st.qr = { id, state: 'loading', data: '', hint: '', key: '', error: '' };
+      st.qr = {
+        id,
+        state: 'loading',
+        mode: '',
+        data: '',
+        url: '',
+        hint: '',
+        key: '',
+        error: '',
+        needClientId: false,
+        clientId: (opts && opts.clientId) || '',
+      };
       if (st.selected === id) renderCard();
 
-      const r = await api.sources.loginStart(id).catch(() => null);
+      const r = await api.sources.loginStart(id, opts).catch(() => null);
       st.busy = false;
       if (!r || !r.ok) {
         st.qr.state = 'error';
@@ -470,13 +608,49 @@
         if (st.selected === id) renderCard();
         return;
       }
+      if (r.needClientId) {
+        st.qr = {
+          id,
+          state: 'need-client-id',
+          mode: '',
+          data: '',
+          url: '',
+          hint: r.hint || '',
+          key: '',
+          error: '',
+          needClientId: true,
+          clientId: (opts && opts.clientId) || '',
+        };
+        if (st.selected === id) renderCard();
+        return;
+      }
+      if (r.mode === 'browser') {
+        st.qr = {
+          id,
+          state: r.url ? 'pending' : 'error',
+          mode: 'browser',
+          data: '',
+          url: r.url || '',
+          hint: r.hint || '',
+          key: r.key || '',
+          error: r.url ? '' : '没有拿到授权链接',
+        };
+        if (st.selected === id) renderCard();
+        if (r.url && api.openExternal) api.openExternal(r.url).catch(() => {});
+        if (st.qr.key && st.qr.state === 'pending') poll(id, r.key);
+        return;
+      }
       st.qr = {
         id,
-        key: r.key || '',
-        data: r.qr || '',
-        hint: r.hint || '',
         state: r.qr ? 'pending' : 'error',
+        mode: '',
+        data: r.qr || '',
+        url: '',
+        hint: r.hint || '',
+        key: r.key || '',
         error: r.qr ? '' : '这个音源没有返回二维码',
+        needClientId: false,
+        clientId: '',
       };
       if (st.selected === id) renderCard();
       if (st.qr.key && st.qr.state === 'pending') poll(id, r.key);
@@ -496,7 +670,9 @@
         }
         // 只更新状态行，避免整卡重绘导致二维码闪一下
         const line = card.querySelector('.srccard__state');
-        if (line && st.qr && st.qr.state === 'pending') line.textContent = `等待扫码… ${st.ticks}s`;
+        if (line && st.qr && st.qr.state === 'pending') {
+          line.textContent = (st.qr.mode === 'browser' ? '等待浏览器授权… ' : '等待扫码… ') + st.ticks + 's';
+        }
 
         const r = await api.sources.loginPoll(id, key).catch(() => null);
         if (st.polling !== id) return;
@@ -515,9 +691,14 @@
           stopPoll();
           st.qr.state = 'done';
           st.status[id] = Object.assign({ loggedIn: true }, r.account || {});
+          if (MU.sources && MU.sources.invalidateLiked) MU.sources.invalidateLiked(id);
+          /* 刚扫码登录的这家直接成为当前音源：否则界面上还是上一家的账号和收藏，
+             用户会以为「登录了但没生效」。 */
+          st.active = id;
+          if (MU.sources && MU.sources.adopt) MU.sources.adopt(id);
           renderTabs();
           renderCard();
-          say('登录成功' + (r.account && r.account.nickname ? '：' + r.account.nickname : ''));
+          say('登录成功' + (r.account && r.account.nickname ? '：' + r.account.nickname : '') + ' · 已切换为当前音源');
           return;
         }
         if (r.state === 'expired' || r.state === 'error') {

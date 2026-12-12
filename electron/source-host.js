@@ -25,6 +25,73 @@ const { URL } = require('node:url');
 const CALL_TIMEOUT = 12000;
 const MAX_BODY = 6 * 1024 * 1024;
 
+/* 补封面用的文本归一化：平台给的歌名/歌手标点、空格、大小写都不统一 */
+function normText(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[\s\-_·／/,，.。!！?？'"“”‘’()（）[\]【】]/g, '');
+}
+function coreTitle(s) {
+  return normText(String(s || '').replace(/[（([]【][^）)\]】]*[）)\]】]/g, ''));
+}
+function artistTokens(s) {
+  return String(s || '')
+    .split(/[\s,，、/&+]+|\bfeat\.?|\bft\.?/i)
+    .map(normText)
+    .filter((t) => t.length >= 2);
+}
+/* 3 = 完全同名，2 = 去掉括号副标题后同名，1 = 互相包含，0 = 不是同一首 */
+function titleScore(a, b) {
+  const na = normText(a);
+  const nb = normText(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 3;
+  if (coreTitle(a) && coreTitle(a) === coreTitle(b)) return 2;
+  if (na.length > 4 && nb.length > 4 && (na.includes(nb) || nb.includes(na))) return 1;
+  return 0;
+}
+
+/* 补到的封面（含「找不到」）缓存半小时：翻列表时不会反复打接口 */
+const COVER_TTL = 30 * 60 * 1000;
+const coverMemo = new Map();
+
+/* 插件不一定抛 Error：kugoumusicapi 这类库 reject 的是 { status, body } 普通对象，
+   直接 String(err) 会得到「[object Object]」，界面上完全看不出发生了什么。
+   这里把常见的几种形状翻译成一句人话。 */
+function errText(err) {
+  if (err === null || err === undefined) return '未知错误';
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) return err.message || String(err);
+  if (typeof err !== 'object') return String(err);
+
+  const body = (err.body && typeof err.body === 'object' && err.body) || {};
+  const code = body.error_code || body.errcode || err.error_code || err.code || '';
+  const raw = body.msg || body.errmsg || body.error || body.message || err.msg || err.message;
+  let msg = '';
+  if (typeof raw === 'string') msg = raw;
+  else if (raw && typeof raw === 'object') msg = raw.message || raw.msg || '';
+  if (typeof msg !== 'string') msg = '';
+
+  if (msg && code) return `${msg} (${code})`;
+  if (msg) return msg;
+  if (err.status || body.status) return `接口返回 ${err.status || body.status}`;
+  try {
+    const s = JSON.stringify(err);
+    return s && s !== '{}' ? s.slice(0, 200) : '未知错误';
+  } catch {
+    return '未知错误';
+  }
+}
+
+function playReason(msg) {
+  const raw = String(msg || '').trim();
+  if (/下架|删除|不存在|not\s*found|404/i.test(raw)) return '已下架或不存在';
+  if (/版权|地区|region|unavailable/i.test(raw)) return '当前地区无版权';
+  if (/会员|vip|privilege|付费|pay/i.test(raw)) return '需要会员或付费';
+  if (/timeout|timed out|超时/i.test(raw)) return '音源响应超时';
+  return raw || '取流失败';
+}
+
 function requestText(url, options, redirects = 0) {
   return new Promise((resolve, reject) => {
     if (redirects > 5) return reject(new Error('too many redirects'));
@@ -39,7 +106,7 @@ function requestText(url, options, redirects = 0) {
     const opts = Object.assign(
       {
         method: 'GET',
-        headers: Object.assign({ 'User-Agent': 'Muonium/1.0', Accept: '*/*' }, (options && options.headers) || {}),
+        headers: Object.assign({ 'User-Agent': 'Muonify/1.0', Accept: '*/*' }, (options && options.headers) || {}),
         timeout: 10000,
       },
       u.protocol === 'https:' ? {} : {}
@@ -88,6 +155,8 @@ class SourceHost {
   constructor(dir) {
     this.dir = dir;
     this.sources = new Map(); // id -> { id, name, version, api, file }
+    // 首次启动要把随包音源种进用户目录，扫描前先等它落地
+    this.ready = Promise.resolve();
   }
 
   async ensureDir() {
@@ -97,6 +166,7 @@ class SourceHost {
   }
 
   async loadAll() {
+    try { await this.ready; } catch {}
     await this.ensureDir();
     this.sources.clear();
     let files = [];
@@ -268,7 +338,7 @@ class SourceHost {
     return this.adaptApi(api);
   }
 
-  /** accept both Muonium's shape and lx-music-desktop script shape */
+  /** accept both Muonify's shape and lx-music-desktop script shape */
   adaptApi(api) {
     const adapted = Object.assign({}, api);
 
@@ -309,6 +379,10 @@ class SourceHost {
       brand: s.brand,
       hint: s.hint,
       hasLogin: !!s.hasLogin,
+      // 界面按能力决定要不要给入口：没实现就不显示，别点了才报错
+      hasDiscovery: typeof s.api.getDiscovery === 'function',
+      hasLiked: typeof s.api.getLikedSongs === 'function',
+      hasLike: typeof s.api.likeSong === 'function',
     }));
   }
 
@@ -327,10 +401,10 @@ class SourceHost {
     return !!(s && s.api && s.api.login && typeof s.api.login.start === 'function');
   }
 
-  async loginStart(id) {
+  async loginStart(id, opts) {
     if (!this.loginAvailable(id)) throw new Error('这个音源不支持登录');
     const s = this.sources.get(id);
-    return await this.withTimeout(s.api.login.start(), 'login.start');
+    return await this.withTimeout(s.api.login.start(opts), 'login.start');
   }
 
   async loginPoll(id, key) {
@@ -360,7 +434,7 @@ class SourceHost {
       const st = await this.withTimeout(s.api.login.status(), 'login.status');
       return Object.assign({ supported: true }, st || {});
     } catch (err) {
-      return { supported: true, loggedIn: false, error: String((err && err.message) || err) };
+      return { supported: true, loggedIn: false, error: errText(err) };
     }
   }
 
@@ -439,9 +513,10 @@ class SourceHost {
     return out.join('\n');
   }
 
-  withTimeout(promise, label) {
+  withTimeout(promise, label, ms) {
+    const limit = Number(ms) > 0 ? Number(ms) : CALL_TIMEOUT;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(label + ' timeout')), CALL_TIMEOUT);
+      const timer = setTimeout(() => reject(new Error(label + ' timeout')), limit);
       Promise.resolve(promise).then(
         (v) => {
           clearTimeout(timer);
@@ -490,13 +565,76 @@ class SourceHost {
     return results;
   }
 
-  async getUrl(sourceId, song) {
+  /* 有些曲目平台整条不带封面（用户上传的单曲最常见），列表里就是一块空白。
+     拿「歌名 + 歌手」去各音源找同一条，只认歌名对得上、歌手有交集的，
+     免得给《晴天》配上一张翻唱的图。找不到也记账，别反复问。 */
+  async findCover(sourceId, song) {
+    if (!this.sources.size) await this.loadAll();
+    const title = String((song && (song.title || song.name)) || '').trim();
+    if (!title) return '';
+    const artist = String((song && song.artist) || '').trim();
+    const key = (sourceId || '?') + '|' + normText(title) + '|' + normText(artist);
+    const hit = coverMemo.get(key);
+    if (hit && Date.now() - hit.at < COVER_TTL) return hit.url;
+
+    // 没有歌手就没法核对「是不是同一首」，宁可留占位图也不乱配
+    const wantTokens = artistTokens(artist);
+    if (!wantTokens.length) {
+      coverMemo.set(key, { url: '', at: Date.now() });
+      return '';
+    }
+
+    const query = title + ' ' + artist;
+    const ids = [sourceId, ...Array.from(this.sources.keys()).filter((id) => id !== sourceId)];
+    const started = Date.now();
+    let best = '';
+    let bestScore = 0;
+
+    for (const id of ids) {
+      const src = this.sources.get(id);
+      if (!src || typeof src.api.search !== 'function') continue;
+      try {
+        const out = await this.withTimeout(src.api.search(query, 1), 'search', 9000);
+        const list = Array.isArray(out) ? out : (out && out.list) || [];
+        for (const raw of list.slice(0, 15)) {
+          const cand = this.normalizeSong(raw, id);
+          if (!cand || !cand.cover) continue;
+          const t = titleScore(title, cand.title);
+          if (!t) continue;
+          const have = new Set(artistTokens(cand.artist));
+          if (!wantTokens.some((x) => have.has(x))) continue;
+          const score = t * 2 + 2;
+          if (score > bestScore) {
+            bestScore = score;
+            best = cand.cover;
+          }
+        }
+      } catch {}
+      // 名字完全对上的就不用再问别家了
+      if (best && bestScore >= 8) break;
+      if (Date.now() - started > 12000) break;
+    }
+
+    if (coverMemo.size > 400) coverMemo.clear();
+    coverMemo.set(key, { url: best, at: Date.now() });
+    return best;
+  }
+
+  async getUrl(sourceId, song, quality) {
     const src = this.sources.get(sourceId);
     if (!src || typeof src.api.getUrl !== 'function') throw new Error('source not available');
-    const out = await this.withTimeout(src.api.getUrl(song.raw || song), 'getUrl');
+    const opts = quality ? { quality: String(quality) } : undefined;
+    let out;
+    try {
+      out = await this.withTimeout(src.api.getUrl(song.raw || song, opts), 'getUrl', 25000);
+    } catch (err) {
+      throw new Error(playReason(errText(err)));
+    }
     // 插件可以只回一个字符串，也可以回 { url, quality, bitrate, format, size }
     const url = typeof out === 'string' ? out : out && (out.url || out.data);
-    if (!url || typeof url !== 'string' || !/^https?:/i.test(url)) throw new Error('source returned no playable url');
+    if (!url || typeof url !== 'string' || !/^https?:/i.test(url)) {
+      throw new Error('音源没有返回可播放地址（可能已下架、无版权或暂时无资源）');
+    }
     if (typeof out === 'string') return { url };
     return {
       url,
@@ -506,6 +644,21 @@ class SourceHost {
       size: Number(out.size) || 0,
       trial: !!out.trial,
     };
+  }
+
+  /** 这个音源能选的音质档位。插件没实现就返回空，界面就只显示实际码率。 */
+  async qualities(sourceId) {
+    if (!this.sources.size) await this.loadAll();
+    const src = this.sources.get(sourceId);
+    if (!src || typeof src.api.getQualities !== 'function') return [];
+    try {
+      const list = await this.withTimeout(src.api.getQualities(), 'getQualities', 8000);
+      return (Array.isArray(list) ? list : [])
+        .filter((q) => q && q.id)
+        .map((q) => ({ id: String(q.id), label: String(q.label || q.id), note: String(q.note || '') }));
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -540,18 +693,28 @@ class SourceHost {
   }
 
   /** 账号信息：插件可选实现 */
+  /* 账号信息：优先当前音源；某一家未登录/报错就跳到下一家，
+     不能因为排在前面的音源没登录，就把侧栏整体显示成「未登录」。 */
   async getAccount(sourceId) {
     const targets = sourceId ? [this.sources.get(sourceId)].filter(Boolean) : Array.from(this.sources.values());
+    let firstError = '';
     for (const src of targets) {
       if (typeof src.api.getAccount !== 'function') continue;
       try {
         const info = await this.withTimeout(src.api.getAccount(), 'getAccount');
-        if (info) return { sourceId: src.id, ...info };
+        if (info && (info.nickname || info.name || info.userid)) {
+          return { sourceId: src.id, sourceName: src.name, ...info };
+        }
       } catch (err) {
-        return { sourceId: src.id, error: (err && err.message) || String(err) };
+        if (!firstError) firstError = errText(err);
+        continue;
       }
     }
-    return null;
+    return firstError
+      ? { sourceId: sourceId || undefined, sourceName: sourceId ? (this.sources.get(sourceId) || {}).name : undefined, error: firstError }
+      : sourceId
+        ? { sourceId, sourceName: (this.sources.get(sourceId) || {}).name, error: '未登录' }
+        : null;
   }
 
   /** 账号歌单列表：插件可选实现，没实现就返回空 */
@@ -560,24 +723,157 @@ class SourceHost {
     const out = [];
     for (const src of targets) {
       if (typeof src.api.getPlaylists !== 'function') continue;
+      let batch = [];
       try {
         const res = await this.withTimeout(src.api.getPlaylists(), 'getPlaylists');
         const list = (res && res.list) || (Array.isArray(res) ? res : []);
         for (const p of list) {
           if (!p || !p.id) continue;
-          out.push({ sourceId: src.id, sourceName: src.name, ...p });
+          batch.push({ sourceId: src.id, sourceName: src.name, ...p });
         }
       } catch (err) {
         // 未登录会走到这里：把原因带出去，界面上要能看见
-        out.push({ sourceId: src.id, sourceName: src.name, error: (err && err.message) || String(err) });
+        out.push({ sourceId: src.id, sourceName: src.name, error: errText(err) });
+        continue;
+      }
+
+      /* 封面统一换成「最新一首歌」的那张。平台给「我喜欢」配的是通用红心图，
+         点进去却是几百首具体的歌，封面和内容对不上（跟 Folia 的做法一致）。
+         上限 12 个、每个 8 秒，慢的话就留着原封面，不拖住整页。 */
+      if (typeof src.api.getPlaylistCover === 'function') {
+        await Promise.all(
+          batch.slice(0, 12).map(async (p) => {
+            try {
+              const cover = await this.withTimeout(src.api.getPlaylistCover(p.id), 'getPlaylistCover', 8000);
+              if (cover && typeof cover === 'string' && /^https?:/i.test(cover)) p.cover = cover;
+            } catch {}
+          })
+        );
+      }
+
+      out.push(...batch);
+    }
+    return out;
+  }
+
+  /** 首页「发现」区：榜单 / 每日推荐 / 热搜，跟随当前音源 */
+  async discovery(sourceId) {
+    if (!this.sources.size) await this.loadAll();
+    let src = sourceId ? this.sources.get(sourceId) : null;
+    if (!src) {
+      src = Array.from(this.sources.values()).find((s) => s && s.api && typeof s.api.getDiscovery === 'function') || null;
+    }
+    if (!src || typeof src.api.getDiscovery !== 'function') {
+      return { ok: false, error: '当前音源不支持在线发现' };
+    }
+    try {
+      const res = (await this.withTimeout(src.api.getDiscovery(), 'getDiscovery', 25000)) || {};
+      // 每日推荐以前是插件的原始条目，没有 sourceId，播放器认不出是在线曲目，
+      // 点了会当本地文件去读。这里统一归一，首页卡片才能真的播。
+      const daily = Array.isArray(res.daily)
+        ? res.daily.map((s) => this.normalizeSong(s, src.id)).filter(Boolean)
+        : [];
+      return Object.assign({ ok: true, sourceId: src.id, sourceName: src.name }, res, { daily });
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  }
+
+  /* ---------------- 喜欢（平台账号里的「我喜欢」） ----------------
+     没指定音源就挨个问：成功项和失败项分开回，界面按音源分段显示，
+     一家没登录不该把别家的列表一起吃掉。 */
+  async likedSongs(sourceId, page) {
+    if (!this.sources.size) await this.loadAll();
+    const targets = sourceId
+      ? [this.sources.get(sourceId)].filter(Boolean)
+      : Array.from(this.sources.values());
+    const out = [];
+    for (const src of targets) {
+      if (typeof src.api.getLikedSongs !== 'function') continue;
+      try {
+        // 汽水这类要先按 id 逐首取详情，比普通列表慢得多，给足时间
+        const res = await this.withTimeout(src.api.getLikedSongs(page || 1), 'getLikedSongs', 40000);
+        const list = Array.isArray(res) ? res : (res && res.list) || [];
+        const songs = list.map((s) => this.normalizeSong(s, src.id)).filter(Boolean);
+        for (const s of songs) s.liked = true;
+        out.push({
+          sourceId: src.id,
+          sourceName: src.name,
+          list: songs,
+          total: Number(res && res.total) || songs.length,
+          hasMore: !!(res && res.hasMore),
+        });
+      } catch (err) {
+        out.push({
+          sourceId: src.id,
+          sourceName: src.name,
+          list: [],
+          total: 0,
+          hasMore: false,
+          error: errText(err),
+        });
       }
     }
     return out;
   }
 
+  async likeSong(sourceId, song, liked) {
+    if (!this.sources.size) await this.loadAll();
+    const src = this.sources.get(sourceId);
+    if (!src) throw new Error('音源不存在');
+    if (typeof src.api.likeSong !== 'function') throw new Error('这个音源不支持同步喜欢');
+    const res = await this.withTimeout(src.api.likeSong((song && song.raw) || song, !!liked), 'likeSong', 25000);
+    return { liked: res && typeof res.liked === 'boolean' ? res.liked : !!liked };
+  }
+
+  /** 只要 id：界面上要判断「这首是不是已经喜欢了」。
+      插件实现了 getLikedIds 就用它，否则退回翻 getLikedSongs（最多 5 页），翻不完就不猜。 */
+  async likedIds(sourceId) {
+    if (!this.sources.size) await this.loadAll();
+    const src = this.sources.get(sourceId);
+    if (!src) throw new Error('音源不存在');
+    const ids = [];
+
+    if (typeof src.api.getLikedIds === 'function') {
+      const res = await this.withTimeout(src.api.getLikedIds(), 'getLikedIds', 40000);
+      const raw = (res && (res.ids || res.list)) || (Array.isArray(res) ? res : []);
+      for (const x of raw) {
+        const id = String((x && (x.id || x.mid || x.hash)) || x || '');
+        if (id) ids.push(id);
+      }
+      return { sourceId: src.id, ids };
+    }
+
+    if (typeof src.api.getLikedSongs === 'function') {
+      for (let page = 1; page <= 5; page++) {
+        const res = await this.withTimeout(src.api.getLikedSongs(page), 'getLikedSongs', 40000);
+        const list = Array.isArray(res) ? res : (res && res.list) || [];
+        for (const s of list) {
+          const song = this.normalizeSong(s, src.id);
+          if (song) ids.push(song.id);
+        }
+        if (!list.length || !(res && res.hasMore)) break;
+      }
+      return { sourceId: src.id, ids };
+    }
+
+    throw new Error('这个音源不支持读取喜欢列表');
+  }
+
   async getPlaylistTracks(sourceId, listId, page) {
     const src = this.sources.get(sourceId);
-    if (!src || typeof src.api.getPlaylistTracks !== 'function') throw new Error('source 不支持歌单');
+    if (!src) throw new Error('音源不存在');
+
+    /* 榜单被当成虚拟歌单：id 形如 rank:<rankid>，界面直接复用歌单详情页 */
+    const rawId = String(listId || '');
+    if (rawId.startsWith('rank:')) {
+      if (typeof src.api.getRankTracks !== 'function') throw new Error('这个音源不支持榜单');
+      const res = await this.withTimeout(src.api.getRankTracks(rawId.slice(5), page), 'getRankTracks');
+      const list = Array.isArray(res) ? res : (res && res.list) || [];
+      return list.map((s) => this.normalizeSong(s, src.id)).filter(Boolean);
+    }
+
+    if (typeof src.api.getPlaylistTracks !== 'function') throw new Error('source 不支持歌单');
     const res = await this.withTimeout(src.api.getPlaylistTracks(listId, page), 'getPlaylistTracks');
     const list = Array.isArray(res) ? res : (res && res.list) || [];
     return list.map((s) => this.normalizeSong(s, src.id)).filter(Boolean);
@@ -595,7 +891,7 @@ function proxyRemote(targetUrl, rangeHeader) {
     }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return reject(new Error('bad protocol'));
     const mod = u.protocol === 'https:' ? https : http;
-    const headers = { 'User-Agent': 'Muonium/1.0', Accept: '*/*' };
+    const headers = { 'User-Agent': 'Muonify/1.0', Accept: '*/*' };
     if (rangeHeader) headers.Range = rangeHeader;
     const req = mod.get(u, { headers, timeout: 15000 }, (res) => {
       resolve(res);
@@ -605,4 +901,4 @@ function proxyRemote(targetUrl, rangeHeader) {
   });
 }
 
-module.exports = { SourceHost, proxyRemote };
+module.exports = { SourceHost, proxyRemote, errText };

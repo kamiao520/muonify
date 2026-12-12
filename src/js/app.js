@@ -48,8 +48,24 @@
     bindContextMenu();
     bindModal();
 
-    // 音源账号：异步取，读不到就保持隐藏
-    renderAccount();
+    /* 音源：先把插件列表读进来，activeId() 才知道「当前是哪一家」。
+       顺序反过来会把用户选好的音源当成已卸载插件清掉——之前登录网易云后
+       侧栏还挂着酷狗，就是这个原因。 */
+    if (MU.sources && MU.sources.available()) {
+      MU.sources.init(false).then(() => {
+        MU.sources.activeId();
+        renderAccount();
+      });
+    } else {
+      renderAccount();
+    }
+
+    // 切换/登录音源：账号卡、当前页、喜欢缓存全部跟着换
+    MU.bus.on('source:active', () => {
+      if (MU.sources) MU.sources.invalidateLiked();
+      renderAccount();
+      if (app.ready) render();
+    });
 
     // first paint
     const params = new URLSearchParams(location.search);
@@ -71,14 +87,16 @@
       setTimeout(() => MU.lyricsView.setStyle(params.get('style')), 1300);
     }
 
-    // restore library
-    if (api && api.isElectron && (MU.state.folders || []).length) {
+    /* 即使没有本地文件夹也要恢复上次那首：在线曲目的续播位置同样存在
+       state.positions 里，之前卡在「有 folders」这个条件上，只听在线歌就
+       永远走不到 restoreLastTrack。 */
+    if (api && api.isElectron) {
       MU.library.restore().then(() => {
         render();
         restoreLastTrack();
       });
     } else {
-      MU.island.notify('Muonium 已就绪', 'info');
+      MU.island.notify('Muonify 已就绪', 'info');
     }
 
     app.ready = true;
@@ -86,16 +104,48 @@
 
   function restoreLastTrack() {
     const id = MU.state.lastTrack;
+    /* 进度只对「上次那首」有效：旧版本给每首都存过位置，重启后听了别的歌
+       再点回来还会接着旧位置播。这里只留下 lastTrack，其余一律作废。 */
+    if (MU.state.positions) {
+      for (const k of Object.keys(MU.state.positions)) {
+        if (!id || k !== id) delete MU.state.positions[k];
+      }
+    }
     if (!id) return;
     const track = MU.library.findTrack(id);
     if (!track) return;
     // stage it without autoplay
     MU.player.current = track;
     // 在线曲目要现取流，这里只恢复信息；播放时 play() 会补一次 load
-    if (!track.isRemote) MU.player.audio.src = track.url;
+    if (!track.isRemote) {
+      MU.player.audio.src = track.url;
+      MU.player._loadedId = track.id;
+    }
+    /* 队列也要一并还原：只恢复 current 的话，这首放完 next() 会因为队列为空
+       直接停住，表现就是「重启后听完不跳下一首」。只存 id，用 findTrack 还原。 */
+    const rawQueue = Array.isArray(MU.state.queue) ? MU.state.queue : [];
+    const ids = rawQueue.map((x) => (typeof x === 'string' ? x : x && x.id)).filter(Boolean);
+    let queue = ids.map((qid) => MU.library.findTrack(qid)).filter(Boolean);
+    // 老版本没存过队列：用最近播放兜底，免得升级后的第一次仍然听完就停
+    if (!queue.length && typeof MU.library.recentTracks === 'function') queue = MU.library.recentTracks();
+    if (queue.length) {
+      let at = queue.findIndex((t) => t && t.id === track.id);
+      if (at < 0) {
+        queue.unshift(track);
+        at = 0;
+      }
+      MU.player.setQueue(queue, at);
+    }
     MU.bus.emit('player:track', track);
     const pos = MU.state.positions && MU.state.positions[id];
-    if (pos > 3) MU.player._pendingSeek = pos;
+    const dur = Number(track.duration) || 0;
+    // 停在结尾的不算进度，否则恢复出来一按播放就跳下一首；听过一会儿就恢复
+    if (pos > 0.5 && (!dur || pos < dur - 4)) {
+      MU.player._pendingSeek = pos;
+      /* 还没 load 音频时不会走 player:time，底部进度条会停在 0:00。
+         单独发一个 restore 事件，只让播放条把上次的位置画出来。 */
+      MU.bus.emit('player:restore', { current: pos, duration: dur || Number(track.duration) || 0 });
+    }
   }
 
   /* 最小化 / 隐藏时降级：挂上 is-background，把 17 处 backdrop-filter 和循环动画
@@ -105,6 +155,23 @@
   function bindVisibilityMode() {
     const setMode = (live) => {
       document.body.classList.toggle('is-background', !live);
+      // 窗口藏起来后视频没必要继续解码；回到前台按当前播放状态恢复
+      if (MU.lyricsView && MU.lyricsView.open) {
+        MU.lyricsView.setBgVideo(!!(live && MU.player && MU.player.playing));
+      }
+      if (!live && MU.tags && MU.tags.dropCoverCache) {
+        /* 只放掉当前 DOM 不再引用的封面：正在显示的 blob <img> 一旦 revoke 就裂图。
+           历史上浏览过的列表留下的缓存条目大多已经不在 DOM 里，可以安全释放。 */
+        const keep = new Set();
+        for (const img of document.images) {
+          const src = img.getAttribute('src') || '';
+          if (src.startsWith('blob:')) {
+            keep.add(src);
+            keep.add(img.src);
+          }
+        }
+        MU.tags.dropCoverCache(keep);
+      }
     };
     if (api && api.onVisibility) api.onVisibility((s) => setMode(!!(s && s.visible)));
     // 浏览器预览时标签页切走也走同一套
@@ -200,10 +267,19 @@
     }
 
     MU.bus.on('ui:navigate', (v, params) => navigate(v, params));
-    MU.bus.on('ui:openAlbum', (a) => {
-      app.album = a;
-      render();
-      $('#stage').scrollTop = 0;
+    MU.bus.on('ui:openAlbum', (a) => navigate({ view: 'album', params: { album: a } }));
+    // 鼠标侧键 / Alt+← 也能返回：桌面播放器该有的手感
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        goBack();
+      }
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goBack();
+      }
     });
     MU.bus.on('ui:addFolder', addFolder);
     MU.bus.on('ui:search', (q) => {
@@ -256,26 +332,83 @@
     MU.bus.on('ui:openLyrics', () => MU.lyricsView.openStage());
   }
 
+  /* 详情页才需要「返回来处」：从首页点进榜单向回走，回到的是首页，不是在线歌单。 */
+  const DETAIL_VIEWS = new Set(['onlineList', 'album', 'onlineLiked']);
+  const navStack = [];
+  let navSilent = false;
+
+  function currentEntry() {
+    const stage = $('#stage');
+    return { view: app.view, onlineList: app.onlineList, album: app.album, scrollTop: stage ? stage.scrollTop : 0 };
+  }
+
+  function sameEntry(a, b) {
+    if (!a || !b || a.view !== b.view) return false;
+    if (a.view === 'onlineList') return (a.onlineList && a.onlineList.listId) === (b.onlineList && b.onlineList.listId);
+    if (a.view === 'album') return (a.album && a.album.id) === (b.album && b.album.id);
+    return true;
+  }
+
   function navigate(view, params) {
     // bus.emit 只转发一个参数，带参数的跳转用 { view, params } 形式
     if (view && typeof view === 'object') {
       params = view.params;
       view = view.view;
     }
+
+    // 记下「从哪来」：详情页入栈，点侧栏等于重新开始，栈清空
+    if (!navSilent) {
+      if (DETAIL_VIEWS.has(view)) {
+        const from = currentEntry();
+        const to = {
+          view,
+          onlineList: view === 'onlineList' ? params : null,
+          album: view === 'album' && params ? params.album : null,
+        };
+        if (from.view && !sameEntry(from, to)) {
+          navStack.push(from);
+          if (navStack.length > 20) navStack.shift();
+        }
+      } else {
+        navStack.length = 0;
+      }
+    }
+
     if (view === 'party') {
       app.view = 'party';
     } else {
       app.view = view;
     }
-    app.album = null;
+    app.album = view === 'album' && params && params.album ? params.album : null;
     app.onlineList = view === 'onlineList' && params ? params : null;
-    // 歌单详情页仍让「在线歌单」这一项保持高亮
-    const railView = view === 'onlineList' ? 'online' : view;
+    // 歌单详情页仍让「在线歌单」这一项保持高亮；平台喜欢页归到「我喜欢的音乐」名下
+    const railView = view === 'onlineList' ? 'online' : view === 'onlineLiked' ? 'liked' : view;
     for (const b of U.$$('.rail__item')) b.classList.toggle('is-active', b.dataset.view === railView);
+    // 换页先清掉上一页的歌单上下文：随机播放不能还拿着上一页的歌
+    if (MU.player && MU.player.clearPageContext) MU.player.clearPageContext();
     render();
     const stage = $('#stage');
     if (stage) stage.scrollTop = 0;
   }
+
+  /** 返回上一页；没有历史就退回 fallback（详情页兜底回它所属的列表） */
+  function goBack(fallbackView) {
+    const entry = navStack.pop();
+    if (!entry) {
+      if (fallbackView) navigate(fallbackView);
+      return;
+    }
+    navSilent = true;
+    navigate(
+      entry.view,
+      entry.view === 'onlineList' ? entry.onlineList : entry.view === 'album' ? { album: entry.album } : undefined
+    );
+    navSilent = false;
+    const stage = $('#stage');
+    if (stage && entry.scrollTop) stage.scrollTop = entry.scrollTop;
+  }
+
+  MU.nav = { back: goBack, canBack: () => navStack.length > 0 };
 
   /* ==================== render ==================== */
   function render(keepScroll) {
@@ -290,12 +423,15 @@
     else if (app.view === 'playlists') MU.views.renderPlaylists(stage);
     else if (app.view === 'online') MU.views.renderSourcePlaylists(stage);
     else if (app.view === 'onlineList' && app.onlineList) MU.views.renderSourcePlaylist(stage, app.onlineList);
+    else if (app.view === 'onlineLiked') MU.views.renderOnlineLiked(stage);
     else if (app.view === 'party') MU.views.renderParty(stage);
     else if (app.view === 'album' && app.album) MU.views.renderAlbum(stage, app.album);
     else MU.views.renderHome(stage);
 
     renderFolders();
     stage.scrollTop = scrollTop;
+    // 新页面已经替换掉旧内容，这里把刚摘下来的表格从同步表里清掉
+    if (MU.views.pruneTables) MU.views.pruneTables();
     MU.views.syncCurrentRows();
     syncHomeBg();
   }
@@ -327,9 +463,15 @@
     const box = $('#rail-account');
     if (!box || !MU.sources) return;
     let info = null;
-    try {
-      info = await MU.sources.account();
-    } catch {}
+    // 冷启动时插件刚 require 进来，第一次问账号有可能超时或拿到「未登录」；
+    // 再补一次就行，不然侧栏会一直挂着「未登录」直到重开。
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        info = await MU.sources.account();
+      } catch {}
+      if (info && (info.nickname || info.userid) && !info.error) break;
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 1200));
+    }
 
     const openPanel = () => {
       if (MU.SourcePanel) MU.SourcePanel.open({ onClose: () => renderAccount() });
@@ -344,8 +486,10 @@
       avatar.appendChild(U.icon('disc'));
       box.appendChild(avatar);
       const text = U.el('div', { class: 'rail__account-text' });
-      text.appendChild(U.el('div', { class: 'rail__account-name truncate', text: '音源' }));
-      text.appendChild(U.el('div', { class: 'rail__account-sub truncate', text: '未登录 · 点此登录' }));
+      const srcName = (MU.sources && MU.sources.nameOf(MU.sources.activeId())) || '音源';
+      text.appendChild(U.el('div', { class: 'rail__account-name truncate', text: srcName }));
+      const why = info && info.error ? '未登录 · 点此扫码' : '未登录 · 点此登录';
+      text.appendChild(U.el('div', { class: 'rail__account-sub truncate', text: why }));
       box.appendChild(text);
       box.appendChild(U.icon('chevron-right'));
       box.title = '登录音源、切换当前音源';
@@ -364,22 +508,32 @@
 
     const text = U.el('div', { class: 'rail__account-text' });
     text.appendChild(U.el('div', { class: 'rail__account-name truncate', text: info.nickname }));
-    let sub = '未开通会员';
-    if (info.isVip) {
-      sub = info.vipLevel > 0 ? `SVIP ${info.vipLevel}` : 'VIP';
-      if (info.vipEndTime) sub += ` · 至 ${String(info.vipEndTime).slice(0, 10)}`;
-    }
-    text.appendChild(U.el('div', { class: 'rail__account-sub truncate', text: sub }));
+    // 副标题第一段永远是音源名：切了音源能立刻看出来
+    const pieces = [MU.sources.nameOf(info.sourceId || MU.sources.activeId())].filter(Boolean);
+    if (info.isVip) pieces.push(info.vipLevel > 0 ? `SVIP ${info.vipLevel}` : 'VIP');
+    else pieces.push('未开通会员');
+    if (info.isVip && info.vipEndTime) pieces.push(`至 ${String(info.vipEndTime).slice(0, 10)}`);
+    text.appendChild(U.el('div', { class: 'rail__account-sub truncate', text: pieces.join(' · ') }));
     box.appendChild(text);
     box.appendChild(U.icon('chevron-right'));
 
-    box.title = [info.nickname, info.sourceName, info.userid].filter(Boolean).join(' · ') + ' · 点击管理音源';
+    box.title = [info.nickname, MU.sources.nameOf(info.sourceId), info.userid].filter(Boolean).join(' · ') + ' · 点击管理音源';
     box.onclick = openPanel;
+  }
+
+  /* 只有真的扫描到本地文件，才把「音乐库 / 专辑与歌手」亮出来。
+     纯在线用户看到这两项会以为歌应该在里面，点进去又是空的。 */
+  function syncRailLocal() {
+    const nav = $('#rail-local');
+    if (!nav) return;
+    const n = (MU.library && MU.library.lib && MU.library.lib.tracks.length) || 0;
+    nav.hidden = n === 0;
   }
 
   function renderFolders() {
     const nav = $('#rail-folders');
     if (!nav) return;
+    syncRailLocal();
     // remove existing rows
     for (const row of nav.querySelectorAll('.folder-row')) row.remove();
     const folders = MU.state.folders || [];
@@ -452,16 +606,32 @@
     return MU.state.mini;
   }
 
-  // 本地封面是 blob: URL，跨窗口用不了；转成 data URL 才能塞给悬浮窗
+  // 本地封面是 blob: URL，跨窗口用不了；转成 data URL 才能塞给悬浮窗。
+  // 单张最大约 900KB，只留最近 8 张：开着悬浮窗连续切歌也不会一路涨。
   const miniCoverCache = new Map();
+  const MINI_COVER_MAX = 8;
+
+  function cacheMiniCover(id, dataUrl) {
+    if (miniCoverCache.has(id)) miniCoverCache.delete(id);
+    miniCoverCache.set(id, dataUrl);
+    while (miniCoverCache.size > MINI_COVER_MAX) {
+      miniCoverCache.delete(miniCoverCache.keys().next().value);
+    }
+  }
 
   function miniCover(track) {
     if (!track) return '';
     if (track.coverUrl && /^https?:/i.test(track.coverUrl)) return track.coverUrl;
+    // 本地封面走磁盘缓存时只带路径：media 协议在悬浮窗里也能直接加载
+    if (track.coverPath && api && api.mediaUrl) return api.mediaUrl(track.coverPath);
     const url = MU.tags.coverUrl(track);
     if (/^https?:/i.test(url)) return url;
     if (!track.cover || !track.cover.data) return '';
-    if (miniCoverCache.has(track.id)) return miniCoverCache.get(track.id);
+    const hit = miniCoverCache.get(track.id);
+    if (hit) {
+      cacheMiniCover(track.id, hit); // 提到队尾：常用封面不被淘汰
+      return hit;
+    }
     try {
       const data = track.cover.data;
       const buf = data instanceof Uint8Array ? data : new Uint8Array(data);
@@ -473,7 +643,7 @@
       const dataUrl = `data:${track.cover.mime || 'image/jpeg'};base64,` + btoa(bin);
       // 太大的图走 IPC 会卡，宁可不显示
       if (dataUrl.length < 900000) {
-        miniCoverCache.set(track.id, dataUrl);
+        cacheMiniCover(track.id, dataUrl);
         return dataUrl;
       }
     } catch {}
@@ -510,10 +680,14 @@
     if (!raw) return { cur: '', next: '', tr: '', pending: true };
     const key = raw.length + ':' + (track.lyricsSource || '');
     let entry = lyricCache.get(track.id);
-    if (!entry || entry.key !== key) {
+    if (entry && entry.key === key) {
+      // 命中也挪到队尾，常听的那几首不会被新歌顶掉
+      lyricCache.delete(track.id);
+      lyricCache.set(track.id, entry);
+    } else {
       entry = { key, doc: MU.lyricParser.parse(raw) };
       lyricCache.set(track.id, entry);
-      if (lyricCache.size > 60) lyricCache.delete(lyricCache.keys().next().value);
+      while (lyricCache.size > 60) lyricCache.delete(lyricCache.keys().next().value);
     }
     const doc = entry.doc;
     if (!doc.synced || !doc.lines.length) {
@@ -666,6 +840,17 @@
     return row;
   }
 
+  /* 「上次清理」只写个大概就够：用户想知道的是「最近清过没有」 */
+  function relTime(ts) {
+    if (!ts) return '从未清理';
+    const d = Date.now() - Number(ts);
+    if (!isFinite(d) || d < 0) return '刚刚';
+    if (d < 60e3) return '刚刚';
+    if (d < 3600e3) return Math.round(d / 60e3) + ' 分钟前';
+    if (d < 86400e3) return Math.round(d / 3600e3) + ' 小时前';
+    return Math.round(d / 86400e3) + ' 天前';
+  }
+
   function openSettings() {
     const cfg = miniConfig();
     const body = U.el('div', { class: 'settings' });
@@ -806,6 +991,18 @@
 
     /* ---------------- 歌词页 / 首页 背景 ---------------- */
     body.appendChild(U.el('div', { class: 'set-sec__title', text: '歌词页' }));
+
+    const rhythmRow = U.el('div', { class: 'modal__row' });
+    const rhythmLeft = U.el('div');
+    rhythmLeft.appendChild(U.el('div', { text: '纯音乐自动进入节奏画面' }));
+    rhythmLeft.appendChild(U.el('small', { text: '歌词显示约 5 秒后，把纯音乐歌词页变成四轨节奏画面' }));
+    rhythmRow.appendChild(rhythmLeft);
+    const rhythmSw = switchEl(MU.state.rhythmAuto !== false, (v) => {
+      MU.store.set('rhythmAuto', v);
+    });
+    rhythmRow.appendChild(rhythmSw.el);
+    body.appendChild(rhythmRow);
+
     body.appendChild(
       bgPickerRow('背景', null, () => MU.state.lyricBg, (c) => MU.lyricsView.setBg(c))
     );
@@ -817,11 +1014,124 @@
     body.appendChild(
       U.el('div', {
         class: 'set-hint',
-        text: '背景库是「导入」式的：图片和视频壁纸复制一份进 Muonium，原文件动都不影响；3D 场景包（scene.pkg）只有壁纸引擎自己能画，导入时会标出来，可以在壁纸引擎里录成 mp4 再导。',
+        text: '背景库是「导入」式的：图片和视频壁纸复制一份进 Muonify，原文件动都不影响；3D 场景包（scene.pkg）只有壁纸引擎自己能画，导入时会标出来，可以在壁纸引擎里录成 mp4 再导。',
+      })
+    );
+
+    /* ---------------- 存储：缓存体积与清理 ---------------- */
+    body.appendChild(U.el('div', { class: 'set-sec__title', text: '存储' }));
+
+    const cacheBox = U.el('div', { class: 'cache-box' });
+    const cacheHead = U.el('div', { class: 'cache-head' });
+    const cacheLeft = U.el('div');
+    cacheLeft.appendChild(U.el('div', { text: '缓存' }));
+    // 标题下面只说「清的是什么」，一行放得下，别把按钮挤到换行
+    const cacheSub = U.el('small', { text: '封面图片和网页资源，删了会自动重下' });
+    cacheLeft.appendChild(cacheSub);
+    cacheHead.appendChild(cacheLeft);
+
+    const clearBtn = U.el('button', { class: 'btn cache-clear', text: '清除缓存' });
+    clearBtn.disabled = true;
+    cacheHead.appendChild(clearBtn);
+    cacheBox.appendChild(cacheHead);
+
+    const sum = U.el('div', { class: 'cache-sum' });
+    const totalEl = U.el('div', { class: 'cache-total', text: '—' });
+    const metaEl = U.el('div', { class: 'cache-meta', text: '' });
+    sum.appendChild(totalEl);
+    sum.appendChild(metaEl);
+    cacheBox.appendChild(sum);
+
+    const listEl = U.el('div', { class: 'cache-list' });
+    cacheBox.appendChild(listEl);
+
+    const keepEl = U.el('div', { class: 'cache-keep' });
+    cacheBox.appendChild(keepEl);
+    body.appendChild(cacheBox);
+
+    let cacheInfo = null;
+    const paintCache = (d) => {
+      cacheInfo = d;
+      totalEl.textContent = U.fmtSize(d.total);
+      metaEl.textContent = '上次清理：' + relTime(MU.state.cacheClearedAt);
+      listEl.replaceChildren();
+      for (const g of d.groups || []) {
+        const line = U.el('div', { class: 'cache-line' });
+        const name = U.el('span', { class: 'cache-line__name' });
+        name.appendChild(U.el('span', { text: g.label }));
+        if (g.note) name.appendChild(U.el('em', { class: 'cache-line__note', text: g.note }));
+        line.appendChild(name);
+        line.appendChild(U.el('span', { class: 'cache-line__num', text: U.fmtSize(g.bytes) }));
+        listEl.appendChild(line);
+      }
+      const kept = (d.kept || []).filter((k) => k.bytes > 0);
+      keepEl.textContent = kept.length
+        ? '不会被清理：' + kept.map((k) => `${k.label} ${U.fmtSize(k.bytes)}`).join(' · ')
+        : '背景库和音源插件不占空间';
+      clearBtn.disabled = !d.total;
+    };
+
+    const readCache = () => {
+      if (!api || !api.cache) {
+        cacheSub.textContent = '缓存统计只在桌面版可用';
+        totalEl.textContent = '—';
+        return Promise.resolve();
+      }
+      return api.cache
+        .info()
+        .then((r) => {
+          if (!r || !r.ok) throw new Error((r && r.error) || '读取失败');
+          paintCache(r);
+        })
+        .catch((err) => {
+          cacheSub.textContent = '读取失败：' + ((err && err.message) || err);
+          totalEl.textContent = '—';
+        });
+    };
+
+    clearBtn.addEventListener('click', async () => {
+      if (!api || !api.cache) return;
+      clearBtn.disabled = true;
+      clearBtn.textContent = '清理中…';
+      try {
+        const r = await api.cache.clear();
+        if (!r || !r.ok) throw new Error((r && r.error) || '清理失败');
+        MU.state.cacheClearedAt = Date.now();
+        if (MU.store && MU.store.save) MU.store.save();
+        paintCache(r.after || { total: 0, groups: [], kept: [] });
+        MU.island.notify(`已清理 ${U.fmtSize(r.freed)} 缓存`, 'done');
+      } catch (err) {
+        MU.island.notify('清理失败：' + ((err && err.message) || err), 'error');
+        clearBtn.disabled = !(cacheInfo && cacheInfo.total);
+      } finally {
+        clearBtn.textContent = '清除缓存';
+      }
+    });
+
+    readCache();
+
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: '在线歌曲播几秒就会在后台存一份，再听、断网都能直接放。清缓存不会动背景库、音源插件和播放记录，也不会打断正在播放的歌。',
       })
     );
 
     const foot = U.el('div', { class: 'modal__foot' });
+
+    // 版本号：从 package.json 读，改一处就够，设置页能直接核对当前跑的是哪版
+    // 放在底栏左侧，不占内容高度，滚不滚动都看得见
+    const verEl = U.el('div', { class: 'set-version', text: 'Muonify' });
+    if (api && api.version) {
+      api
+        .version()
+        .then((v) => {
+          if (v) verEl.textContent = 'Muonify ' + v;
+        })
+        .catch(() => {});
+    }
+    foot.appendChild(verEl);
+
     const ok = U.el('button', { class: 'btn btn--primary', text: '完成' });
     ok.addEventListener('click', () => MU.bus.emit('ui:modalClose'));
     foot.appendChild(ok);
@@ -885,9 +1195,25 @@
     $('#pb-like').addEventListener('click', () => {
       const cur = MU.player.current;
       if (!cur) return;
+      // 在线歌曲的心形同步的是平台账号；本地歌曲才是本地收藏
+      if (cur.isRemote && cur.sourceId && MU.sources && MU.sources.likeSong) {
+        MU.sources.likeSong(cur);
+        return;
+      }
       const liked = MU.library.toggleLike(cur);
       syncLikeButton(liked);
     });
+
+    $('#pb-quality').addEventListener('click', (e) => {
+      e.stopPropagation();
+      openQualityMenu();
+    });
+    $('#pb-speed').addEventListener('click', (e) => {
+      e.stopPropagation();
+      openSpeedMenu();
+    });
+    MU.bus.on('player:rate', () => syncSpeedButton());
+    syncSpeedButton();
 
     const vol = $('#pb-vol');
     vol.addEventListener('input', () => {
@@ -940,14 +1266,28 @@
       }
     });
     MU.bus.on('player:time', ({ current, duration }) => {
+      const player = MU.player;
+      const audio = player && player.audio;
+      /* 重启恢复曲目时音频还没 load，时钟会一直报 current=0，
+         把恢复的进度刷回 0:00。这里在未加载且未播放时显示待恢复位置。 */
+      const pending = player && player._pendingSeek;
+      const shown = pending && !player.playing && audio && audio.readyState === 0 ? pending : current;
+      const cur = $('#pb-cur');
+      const dur = $('#pb-dur');
+      if (cur) cur.textContent = U.fmtTime(shown);
+      if (dur) dur.textContent = U.fmtTime(duration);
+      if (duration > 0 && !dragging) {
+        setProgressVisual(shown / duration);
+      }
+      pushMini(false);
+    });
+    // 重启恢复上次曲目：音频还没 load，先把上次的进度画在播放条上
+    MU.bus.on('player:restore', ({ current, duration }) => {
       const cur = $('#pb-cur');
       const dur = $('#pb-dur');
       if (cur) cur.textContent = U.fmtTime(current);
-      if (dur) dur.textContent = U.fmtTime(duration);
-      if (duration > 0 && !dragging) {
-        setProgressVisual(current / duration);
-      }
-      pushMini(false);
+      if (dur && duration > 0) dur.textContent = U.fmtTime(duration);
+      if (duration > 0 && !dragging) setProgressVisual(current / duration);
     });
     MU.bus.on('player:playstate', (playing) => {
       document.body.classList.toggle('is-playing', playing);
@@ -967,6 +1307,19 @@
     });
     MU.bus.on('library:like', ({ id, liked }) => {
       if (MU.player.current && MU.player.current.id === id) syncLikeButton(liked);
+    });
+    // 在线歌曲的心形是平台那一侧的，状态变了要单独刷一次播放条
+    MU.bus.on('source:like', () => {
+      const cur = MU.player.current;
+      if (cur && cur.isRemote && cur.sourceId && MU.sources && MU.sources.isLiked) {
+        syncLikeButton(MU.sources.isLiked(cur));
+      }
+    });
+    MU.bus.on('source:likedLoaded', () => {
+      const cur = MU.player.current;
+      if (cur && cur.isRemote && cur.sourceId && MU.sources && MU.sources.isLiked) {
+        syncLikeButton(MU.sources.isLiked(cur));
+      }
     });
     // 取流完成后才有真实音质，这时把播放条的徽标补上
     MU.bus.on('player:quality', (t) => {
@@ -994,18 +1347,126 @@
     }
     title.textContent = t.title || t.name;
     artist.textContent = [t.artist, t.album].filter(Boolean).join(' · ') || '未知歌手';
-    img.src = U.artUrl(t);
+    const coverNow = (MU.sources && MU.sources.coverFor ? MU.sources.coverFor(t) : '') || MU.tags.coverUrl(t);
+    img.src = coverNow || MU.util.artPlaceholder(t, 320);
+    // 平台没给封面的：后台找一张，找到再换，找不到就留着 logo
+    if (t.isRemote && t.sourceId && !coverNow && MU.sources && MU.sources.ensureCover) {
+      MU.sources.ensureCover(t).then((u) => {
+        if (!u || !img.isConnected) return;
+        if (MU.player.current && MU.player.current.id !== t.id) return;
+        img.src = u;
+      });
+    }
     if (badge) {
       const q = U.qualityOf(t);
+      // 在线曲目才有档位可选，本地文件是原文件直出
+      badge.classList.toggle('is-pickable', !!(t.isRemote && t.sourceId));
       if (q) {
         badge.textContent = q.text;
         badge.dataset.kind = q.kind;
+        badge.hidden = false;
+      } else if (t.isRemote && t.sourceId) {
+        // 还没取到流：先给一个可点的入口，让人能在播放前就选好档位
+        badge.textContent = '音质';
+        badge.dataset.kind = '';
         badge.hidden = false;
       } else {
         badge.hidden = true;
       }
     }
-    syncLikeButton(MU.library.isLiked(t.id));
+    syncLikeButton(isTrackLiked(t));
+  }
+
+  /* ---------------- 音质菜单 ----------------
+     档位由插件报（酷狗 无损/320/128，网易云还有 Hi-Res），
+     换音源时菜单自然就换成那一家的档位。 */
+  async function openQualityMenu() {
+    const cur = MU.player.current;
+    const badge = $('#pb-quality');
+    if (!cur || !cur.isRemote || !cur.sourceId) {
+      MU.island.notify('本地文件按原文件播放，没有可选音质', 'info');
+      return;
+    }
+    const list = await MU.sources.qualities(cur.sourceId);
+    if (!list.length) {
+      MU.island.notify('这个音源没有提供可切换的音质', 'info');
+      return;
+    }
+    const active = MU.sources.qualityOf(cur.sourceId) || (list.find((q) => q.id === '320') || list[0]).id;
+    // 徽标可能因为还没取到流而隐藏（宽高为 0），这时退到播放条左上角当锚点
+    let anchor = badge && badge.getBoundingClientRect();
+    if (!anchor || !anchor.width) {
+      const pb = $('#playbar');
+      const b = pb ? pb.getBoundingClientRect() : { left: 120, top: 620 };
+      anchor = { left: b.left + 96, top: b.top };
+    }
+    const items = list.map((q) => ({
+      icon: 'sparkle',
+      label: (q.id === active ? '✓ ' : '') + q.label + (q.note ? ' · ' + q.note : ''),
+      fn: () => applyQuality(q.id),
+    }));
+    MU.bus.emit('ui:contextmenu', {
+      x: anchor.left,
+      y: Math.max(40, anchor.top - items.length * 38 - 16),
+      items,
+    });
+  }
+
+  async function applyQuality(id) {
+    const cur = MU.player.current;
+    if (!cur || !cur.isRemote || !cur.sourceId) return;
+    if (MU.sources.qualityOf(cur.sourceId) === String(id)) return;
+    const pos = (MU.player.audio && MU.player.audio.currentTime) || 0;
+    const playing = !!MU.player.playing;
+    MU.sources.setQuality(cur.sourceId, id);
+    cur.url = '';
+    MU.island.notify('正在按新音质取流…', 'download');
+    try {
+      await MU.sources.resolve(cur);
+      MU.player.load(cur, playing, pos);
+      const label = (cur.audio && cur.audio.label) || id;
+      MU.island.notify('已切到 ' + label, 'info');
+    } catch (err) {
+      MU.island.notify('切换音质失败：' + ((err && err.message) || err), 'error');
+    }
+  }
+
+  /* ---------------- 播放速度 ---------------- */
+  const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+
+  function fmtRate(r) {
+    return (Number.isInteger(r) ? r.toFixed(1) : String(r)) + '×';
+  }
+
+  function syncSpeedButton() {
+    const btn = $('#pb-speed');
+    if (!btn) return;
+    const r = Number((MU.state && MU.state.rate) || 1) || 1;
+    btn.textContent = fmtRate(r);
+    btn.classList.toggle('is-active', Math.abs(r - 1) > 0.001);
+    btn.title = r === 1 ? '播放速度（保持音高）' : `播放速度 ${fmtRate(r)} · 保持音高`;
+  }
+
+  function openSpeedMenu() {
+    const btn = $('#pb-speed');
+    const r0 = btn ? btn.getBoundingClientRect() : { left: 240, top: 620 };
+    const cur = Number((MU.state && MU.state.rate) || 1) || 1;
+    const items = SPEEDS.map((s) => ({
+      icon: 'clock',
+      label: (Math.abs(s - cur) < 0.001 ? '✓ ' : '') + fmtRate(s) + (s === 1 ? '（原速）' : ''),
+      fn: () => {
+        MU.player.setRate(s);
+        syncSpeedButton();
+      },
+    }));
+    MU.bus.emit('ui:contextmenu', { x: r0.left, y: Math.max(40, r0.top - items.length * 38 - 16), items });
+  }
+
+  /** 在线歌曲看平台那一侧，本地歌曲看本地收藏 */
+  function isTrackLiked(t) {
+    if (!t) return false;
+    if (t.isRemote && t.sourceId && MU.sources && MU.sources.isLiked) return MU.sources.isLiked(t);
+    return MU.library.isLiked(t.id);
   }
 
   function syncLikeButton(liked) {
@@ -1344,6 +1805,7 @@
     push: pushMini,
     payload: miniPayload, // 调试/测试用：看当前会推给悬浮窗什么
     lyrics: setMiniLyrics,
+    _coverCache: miniCoverCache, // 测试用：确认缓存有上限
   };
 
   // 歌词页顶部那枚键要能切全屏，把能力露出去（主界面标题栏用同一套逻辑）

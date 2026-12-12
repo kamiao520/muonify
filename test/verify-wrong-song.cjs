@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SRC = path.join(process.env.APPDATA || '', 'Muonium', 'sources');
+const SRC = path.join(process.env.APPDATA || '', 'Muonify', 'sources');
 const adapter = require(path.join(SRC, 'kugou.native.cjs'));
 
 function id3Title(buf) {

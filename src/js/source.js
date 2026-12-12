@@ -31,15 +31,44 @@
     return state.list;
   }
 
-  /** 当前选中的音源；指向已卸载的插件时自动回落到「全部」，不留死状态 */
+  /* 当前音源：同一时刻只用这一家。
+     以前「首选」只影响搜索，账号、歌单、喜欢还是几家混在一起，登录了新的也看不出来。
+     现在所有入口都走它——首页、搜索、在线歌单、「我喜欢」、侧栏账号卡。 */
   function activeId() {
-    const id = (MU.state && MU.state.sourceActive) || '';
-    if (!id) return '';
-    if (state.list.some((s) => s.id === id)) return id;
-    // 插件被删了或改名了：清掉，免得搜索一直返回空
-    MU.state.sourceActive = '';
+    const saved = (MU.state && MU.state.sourceActive) || '';
+    // 列表还没读到就别急着判「插件被删了」：那会把用户选好的音源白白清掉
+    if (!state.list.length) return saved;
+    if (saved && state.list.some((s) => s.id === saved)) return saved;
+    /* 没选过 / 选的那家被卸载了：先落到第一家，但不要在这里落盘。
+       启动早期 store 可能还没把上次选的音源读回来，这时写盘会把用户的
+       选择覆盖成列表第一家（表现为「每次启动都变成汽水」）。 */
+    return state.list[0] ? state.list[0].id : '';
+  }
+
+  function activeSource() {
+    return state.list.find((s) => s.id === activeId()) || null;
+  }
+
+  function nameOf(sourceId) {
+    const s = state.list.find((x) => x && x.id === sourceId);
+    return (s && s.name) || sourceId || '';
+  }
+
+  /** 切换当前音源：存盘 + 通知界面重画（首页、账号卡、当前页都跟着换） */
+  function setActive(id) {
+    const next = String(id || '');
+    const changed = (MU.state.sourceActive || '') !== next;
+    MU.state.sourceActive = next;
     if (MU.store && MU.store.save) MU.store.save();
-    return '';
+    MU.bus.emit('source:active', { sourceId: next, changed });
+    return next;
+  }
+
+  /** 登录成功后调用：没选过就切过去，已经选了也刷新一遍账号和列表 */
+  function adopt(id) {
+    if (!id) return;
+    if (!MU.state.sourceActive || MU.state.sourceActive !== id) setActive(id);
+    else MU.bus.emit('source:active', { sourceId: id, changed: false });
   }
 
   async function search(keyword) {
@@ -49,8 +78,9 @@
     state.loading = true;
     state.lastQuery = keyword;
     try {
-      // 只搜选中的那个源；没选就全源并行
-      const results = await api.sources.search(keyword, activeId() || undefined);
+      // 同一时刻只用当前这一家，不把几家的结果混在一起
+      const sid = activeId();
+      const results = await api.sources.search(keyword, sid || undefined);
       return Array.isArray(results) ? results : [];
     } catch (err) {
       console.warn('[source] search failed', err);
@@ -86,7 +116,8 @@
   async function resolve(track) {
     if (!track || !track.isRemote) return track;
     if (track.url) return track;
-    const res = await api.sources.url(track.sourceId, { id: track.id, title: track.title, raw: track.raw });
+    const quality = qualityOf(track.sourceId);
+    const res = await api.sources.url(track.sourceId, { id: track.id, title: track.title, raw: track.raw }, quality);
     if (!res || !res.ok) throw new Error((res && res.error) || '取流失败');
     track.url = res.proxy;
     // 实际音质由音源返回，平台降档时这里拿到的是真实值
@@ -131,7 +162,8 @@
     try {
       await resolve(track);
     } catch (err) {
-      MU.island.notify('取流失败：' + err.message, 'error');
+      const name = track.title || track.name || '这首歌';
+      MU.island.notify(`《${name}》无法播放：${err.message}`, 'error');
       return;
     }
     const list = (contextList || [song]).map((s) => s.__track || toTrack(s));
@@ -141,25 +173,40 @@
     MU.player.pushRecent(track);
   }
 
-  /** 账号信息（头像/昵称/会员）。未登录返回带 error 的对象或 null。 */
+  /** 账号信息（头像/昵称/会员）。只问当前音源；未登录返回带 error 的对象或 null。 */
   async function account() {
     if (!available()) return null;
     if (!state.list.length) await init(true);
+    const id = activeId();
+    if (!id) return null;
     try {
-      return await api.sources.account(null);
+      return await api.sources.account(id);
     } catch {
       return null;
     }
   }
 
-  /** 账号歌单（插件可选能力）。未登录时返回带 error 的项，由界面提示。 */
+  /** 当前音源的账号歌单（插件可选能力）。未登录时返回带 error 的项，由界面提示。 */
   async function playlists() {
     if (!available()) return [];
     if (!state.list.length) await init(true);
+    const id = activeId();
+    if (!id) return [];
     try {
-      return await api.sources.playlists(null);
+      return await api.sources.playlists(id);
     } catch {
       return [];
+    }
+  }
+
+  async function discovery(sourceId) {
+    if (!available()) return { ok: false, error: '需要桌面版' };
+    if (!state.list.length) await init(true);
+    try {
+      const r = await api.sources.discovery(sourceId || activeId() || null);
+      return r || { ok: false, error: '没有返回内容' };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
     }
   }
 
@@ -168,6 +215,232 @@
     const res = await api.sources.playlistTracks(sourceId, listId, page || 1);
     if (!res || !res.ok) throw new Error((res && res.error) || '读取歌单失败');
     return res.list;
+  }
+
+  /* ---------------- 平台喜欢 ----------------
+     在线歌曲的心形同步的是平台账号里的「我喜欢」，和本地收藏是两套东西：
+     这里只管平台那一侧，缓存的 id 也只在本会话内有效，不写进 state。 */
+
+  const likedCache = new Map(); // sourceId -> { ids:Set, loaded, loading, error, failedAt }
+
+  function cacheOf(sourceId) {
+    if (!likedCache.has(sourceId)) {
+      likedCache.set(sourceId, { ids: new Set(), loaded: false, loading: null, error: '', failedAt: 0 });
+    }
+    return likedCache.get(sourceId);
+  }
+
+  /** 平台自己的 id：渲染层的 track.id 带 src: 前缀，插件认的是原始 id */
+  function platformId(song) {
+    if (!song) return '';
+    if (song.raw && song.raw.id) return String(song.raw.id);
+    const id = String(song.id || '');
+    const m = /^src:[^:]+:([\s\S]+)$/.exec(id);
+    return m ? m[1] : id;
+  }
+
+  function sourceNameOf(sourceId) {
+    const s = (state.list || []).find((x) => x && x.id === sourceId);
+    return s ? s.name || sourceId : sourceId;
+  }
+
+  function isLiked(song) {
+    if (!song || !song.sourceId) return false;
+    if (song.liked === true) return true;
+    return cacheOf(song.sourceId).ids.has(platformId(song));
+  }
+
+  /** 拉一次该音源「已喜欢」的 id 集合。失败记下来，60 秒内不重试，免得每次渲染都打一次接口。 */
+  async function ensureLikedIds(sourceId) {
+    if (!available() || !sourceId) return false;
+    const c = cacheOf(sourceId);
+    if (c.loaded) return true;
+    if (c.loading) return c.loading;
+    if (c.failedAt && Date.now() - c.failedAt < 60000) return false;
+
+    c.loading = (async () => {
+      try {
+        const r = await api.sources.likedIds(sourceId);
+        if (r && r.ok) {
+          c.ids = new Set((r.ids || []).map(String));
+          c.loaded = true;
+          c.error = '';
+          MU.bus.emit('source:likedLoaded', { sourceId });
+          return true;
+        }
+        c.error = (r && r.error) || '读取喜欢列表失败';
+      } catch (err) {
+        c.error = String((err && err.message) || err);
+      } finally {
+        c.failedAt = Date.now();
+        c.loading = null;
+      }
+      return false;
+    })();
+    return c.loading;
+  }
+
+  /** 把喜欢状态写回平台。先动界面，失败再回滚：写接口要一两秒，心形不能卡着不动。 */
+  async function likeSong(song, liked) {
+    if (!available() || !song || !song.sourceId) return false;
+    const id = platformId(song);
+    if (!id) return false;
+    const c = cacheOf(song.sourceId);
+    const want = liked === undefined ? !c.ids.has(id) : !!liked;
+    const had = c.ids.has(id);
+
+    if (want) c.ids.add(id);
+    else c.ids.delete(id);
+    MU.bus.emit('source:like', { sourceId: song.sourceId, id, liked: want });
+
+    try {
+      const r = await api.sources.likeSong(song.sourceId, { id, raw: song.raw || song }, want);
+      if (!r || !r.ok) throw new Error((r && r.error) || '同步失败');
+      const final = !!r.liked;
+      if (final) c.ids.add(id);
+      else c.ids.delete(id);
+      MU.bus.emit('source:like', { sourceId: song.sourceId, id, liked: final });
+      const name = sourceNameOf(song.sourceId);
+      MU.island.notify(final ? `已同步到${name}的「我喜欢」` : `已从${name}取消喜欢`, final ? 'like' : 'info');
+      return final;
+    } catch (err) {
+      if (had) c.ids.add(id);
+      else c.ids.delete(id);
+      MU.bus.emit('source:like', { sourceId: song.sourceId, id, liked: had });
+      MU.island.notify((err && err.message) || '同步喜欢失败', 'error');
+      return had;
+    }
+  }
+
+  /** 平台账号里的「我喜欢」：每个音源一段，没登录的那段带 error */
+  async function likedSongs(sourceId, page) {
+    if (!available()) return [];
+    if (!state.list.length) await init(true);
+    // 不给 sourceId 就是「当前音源的喜欢」，不是所有音源拼在一起
+    const sid = sourceId || activeId() || null;
+    const r = await api.sources.likedSongs(sid, page || 1);
+    if (!r || !r.ok) throw new Error((r && r.error) || '读取失败');
+    const groups = r.groups || [];
+    for (const g of groups) {
+      const c = cacheOf(g.sourceId);
+      for (const s of g.list || []) {
+        s.liked = true;
+        c.ids.add(platformId(s));
+      }
+    }
+    return groups;
+  }
+
+  /** 退出登录后清掉缓存，否则心形会停在上一个账号的状态 */
+  function invalidateLiked(sourceId) {
+    if (sourceId) likedCache.delete(sourceId);
+    else likedCache.clear();
+  }
+
+  /* ---------------- 音质 ----------------
+     每个音源能选的档位不一样（酷狗 无损/320/128，网易云还有 Hi-Res），
+     所以档位由插件自己报，选择按音源分别记住，切歌时自动带上去。 */
+
+  const qualityCache = new Map(); // sourceId -> [{id,label,note}]
+
+  function qualityOf(sourceId) {
+    const map = (MU.state && MU.state.qualityBySource) || {};
+    return (sourceId && map[sourceId]) || '';
+  }
+
+  function setQuality(sourceId, id) {
+    if (!sourceId || !id) return;
+    MU.state.qualityBySource = Object.assign({}, MU.state.qualityBySource || {}, { [sourceId]: String(id) });
+    if (MU.store && MU.store.save) MU.store.save();
+    MU.bus.emit('source:quality', { sourceId, quality: String(id) });
+  }
+
+  async function qualities(sourceId) {
+    if (!available() || !sourceId) return [];
+    if (qualityCache.has(sourceId)) return qualityCache.get(sourceId);
+    try {
+      const r = await api.sources.qualities(sourceId);
+      const list = (r && r.ok && r.list) || [];
+      qualityCache.set(sourceId, list);
+      return list;
+    } catch {
+      return [];
+    }
+  }
+
+  /* ---------------- 封面兜底 ----------------
+     平台偶尔整条不给封面（用户上传的单曲最多）。这里按需去各音源找一张
+     歌名对得上、歌手有交集的，找到就写回在线快照（重启后还在）。
+     并发压到 2，一屏几十个卡片也不会把接口打爆；找不到也记着，别反复问。 */
+  const coverMemo = new Map();
+  const COVER_MEMO_MAX = 300;
+  const coverWait = new Map();
+  const coverQueue = [];
+  let coverBusy = 0;
+
+  /** 记住一次封面兜底结果；超过上限淘汰最早的一条（Map 保持插入顺序） */
+  function memoCover(id, url) {
+    if (coverMemo.has(id)) coverMemo.delete(id);
+    coverMemo.set(id, url);
+    while (coverMemo.size > COVER_MEMO_MAX) {
+      coverMemo.delete(coverMemo.keys().next().value);
+    }
+  }
+
+  function coverFor(track) {
+    if (!track) return '';
+    if (track.coverUrl) return track.coverUrl;
+    return coverMemo.get(track.id) || '';
+  }
+
+  function ensureCover(track) {
+    if (!track || !track.isRemote || !track.sourceId) return Promise.resolve('');
+    const had = coverFor(track);
+    if (had) return Promise.resolve(had);
+    if (!available()) return Promise.resolve('');
+    if (coverWait.has(track.id)) return coverWait.get(track.id);
+    const p = new Promise((resolve) => {
+      coverQueue.push({ track, resolve });
+      pumpCover();
+    });
+    coverWait.set(track.id, p);
+    return p;
+  }
+
+  function pumpCover() {
+    while (coverBusy < 2 && coverQueue.length) {
+      const job = coverQueue.shift();
+      coverBusy += 1;
+      Promise.resolve()
+        .then(() =>
+          api.sources.cover(job.track.sourceId, {
+            id: job.track.id,
+            title: job.track.title,
+            artist: job.track.artist,
+          })
+        )
+        .then((res) => {
+          const url = res && res.ok && res.url ? res.url : '';
+          memoCover(job.track.id, url);
+          if (url) {
+            job.track.coverUrl = url;
+            try {
+              if (MU.library && MU.library.rememberRemote) MU.library.rememberRemote(job.track);
+            } catch {}
+            MU.bus.emit('cover:ready', { id: job.track.id, url });
+          }
+          job.resolve(url);
+        })
+        .catch(() => {
+          memoCover(job.track.id, '');
+          job.resolve('');
+        })
+        .finally(() => {
+          coverBusy -= 1;
+          coverWait.delete(job.track.id);
+          pumpCover();
+        });
+    }
   }
 
   async function openDir() {
@@ -183,5 +456,37 @@
     setTimeout(() => init(false), 800);
   });
 
-  MU.sources = { state, init, search, resolve, toTrack, play, openDir, available, account, playlists, playlistTracks, activeId };
+  MU.sources = {
+    state,
+    init,
+    search,
+    resolve,
+    toTrack,
+    play,
+    openDir,
+    available,
+    account,
+    playlists,
+    discovery,
+    playlistTracks,
+    activeId,
+    activeSource,
+    nameOf,
+    setActive,
+    adopt,
+    // 平台喜欢
+    likedSongs,
+    likeSong,
+    isLiked,
+    ensureLikedIds,
+    invalidateLiked,
+    platformId,
+    // 音质
+    qualityOf,
+    setQuality,
+    qualities,
+    // 封面兜底
+    coverFor,
+    ensureCover,
+  };
 })();
