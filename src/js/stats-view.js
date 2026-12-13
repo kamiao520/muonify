@@ -10,6 +10,8 @@
 
   const TREND_DAYS = 30;
   const TOP_LIMIT = 10;
+  const LIVE_MS = 5000; // 播放中刷新间隔
+  let stopLive = null;
 
   function fmtDur(sec) {
     sec = Math.max(0, Math.round(Number(sec) || 0));
@@ -54,10 +56,12 @@
     return wrap;
   }
 
-  function tile(label, value) {
+  function tile(label, value, sink) {
     const box = U.el('div', { class: 'stats-tile' });
     box.appendChild(U.el('div', { class: 'stats-tile__label', text: label }));
-    box.appendChild(U.el('div', { class: 'stats-tile__value', text: value }));
+    const val = U.el('div', { class: 'stats-tile__value', text: value });
+    box.appendChild(val);
+    if (sink) sink.push(val);
     return box;
   }
 
@@ -71,7 +75,7 @@
     return sec;
   }
 
-  function trendBars(daily) {
+  function trendBars(daily, sink) {
     const days = [];
     const base = new Date();
     base.setHours(0, 0, 0, 0);
@@ -103,6 +107,7 @@
       const showLabel = i === 0 || i === days.length - 1 || (days.length - 1 - i) % 5 === 0;
       col.appendChild(U.el('span', { class: 'stats-bars__day', text: showLabel ? d.label : '' }));
       chart.appendChild(col);
+      if (sink) sink.push({ bar, col, key: d.key, full: d.full });
     });
     return chart;
   }
@@ -165,7 +170,96 @@
     return wrap;
   }
 
+  /* 播放中原地刷新：只改数字卡与柱状图，不重建 DOM，不打断滚动 */
+  function repaint(parts) {
+    const stats = MU.listenStats && MU.listenStats.get ? MU.listenStats.get() : null;
+    if (!stats) return;
+    const total = Number(stats.total) || 0;
+    if (total <= 0) return;
+    const daily = stats.daily || {};
+    const tracks = stats.tracks || {};
+    const now = todayKey();
+    const count = Object.keys(tracks).length;
+
+    parts.tiles[0].textContent = fmtDur(total);
+    parts.tiles[1].textContent = fmtDur(daily[now]);
+    parts.tiles[2].textContent = fmtDur(sumRange(daily, mondayKey(), now));
+    parts.tiles[3].textContent = count + ' 首';
+    parts.sub.textContent = '累计 ' + fmtDur(total) + ' · ' + count + ' 首歌 · 只统计在 Muonify 内的播放';
+
+    let max = 0;
+    for (const it of parts.days) max = Math.max(max, Number(daily[it.key]) || 0);
+    for (const it of parts.days) {
+      const sec = Number(daily[it.key]) || 0;
+      const pct = sec > 0 && max > 0 ? Math.max(3, (sec / max) * 100) : 0;
+      if (pct > 0) {
+        it.bar.classList.remove('is-zero');
+        it.bar.style.height = pct.toFixed(1) + '%';
+      } else {
+        it.bar.classList.add('is-zero');
+        it.bar.style.height = '';
+      }
+      it.col.title = it.full + ' · ' + fmtDur(sec);
+    }
+  }
+
+  function startLive(view, parts) {
+    stopLive = null;
+    const audio = MU.player && MU.player.audio;
+    let timer = 0;
+    const onPause = () => {
+      if (view.isConnected) repaint(parts);
+    };
+    const stop = () => {
+      if (timer) clearInterval(timer);
+      timer = 0;
+      if (audio) {
+        audio.removeEventListener('pause', onPause);
+        audio.removeEventListener('ended', onPause);
+      }
+      if (stopLive === stop) stopLive = null;
+    };
+    timer = setInterval(() => {
+      if (!view.isConnected) {
+        stop();
+        return;
+      }
+      // 暂停时数字不动，等 pause 事件补最后一次
+      if (!audio || audio.paused) return;
+      repaint(parts);
+    }, LIVE_MS);
+    if (audio) {
+      audio.addEventListener('pause', onPause);
+      audio.addEventListener('ended', onPause);
+    }
+    stopLive = stop;
+  }
+
+  /* 空态时停在页面上开始播放：等有了第一条数据再切到正式页面 */
+  function startEmptyWatch(view, root) {
+    let timer = 0;
+    const stop = () => {
+      if (timer) clearInterval(timer);
+      timer = 0;
+      if (stopLive === stop) stopLive = null;
+    };
+    timer = setInterval(() => {
+      if (!view.isConnected) {
+        stop();
+        return;
+      }
+      const total = MU.listenStats && MU.listenStats.get ? Number(MU.listenStats.get().total) || 0 : 0;
+      if (total > 0) {
+        stop();
+        render(root);
+      }
+    }, LIVE_MS);
+    stopLive = stop;
+  }
+
   function render(root) {
+    if (stopLive) stopLive();
+    const parts = { tiles: [], days: [], sub: null };
     const stats = MU.listenStats && MU.listenStats.get ? MU.listenStats.get() : null;
     const total = stats ? Number(stats.total) || 0 : 0;
     const daily = (stats && stats.daily) || {};
@@ -177,12 +271,12 @@
     const left = U.el('div');
     left.appendChild(U.el('div', { class: 'view__eyebrow', text: '收听报告' }));
     left.appendChild(U.el('div', { class: 'view__title', text: '听歌统计' }));
-    left.appendChild(
-      U.el('div', {
-        class: 'view__sub',
-        text: total > 0 ? '累计 ' + fmtDur(total) + ' · ' + trackCount + ' 首歌 · 只统计在 Muonify 内的播放' : '只统计在 Muonify 内的播放，不同步其他平台',
-      })
-    );
+    const sub = U.el('div', {
+      class: 'view__sub',
+      text: total > 0 ? '累计 ' + fmtDur(total) + ' · ' + trackCount + ' 首歌 · 只统计在 Muonify 内的播放' : '只统计在 Muonify 内的播放，不同步其他平台',
+    });
+    parts.sub = sub;
+    left.appendChild(sub);
     head.appendChild(left);
     view.appendChild(head);
 
@@ -191,18 +285,19 @@
         MU.views.emptyBlock('还没有收听记录', '播放一首歌，时长会自动累计在这里。拖动进度条和静音不算收听。')
       );
       root.replaceChildren(view);
+      startEmptyWatch(view, root);
       return;
     }
 
     const today = todayKey();
     const tiles = U.el('div', { class: 'stats-tiles' });
-    tiles.appendChild(tile('累计收听', fmtDur(total)));
-    tiles.appendChild(tile('今天', fmtDur(daily[today])));
-    tiles.appendChild(tile('本周', fmtDur(sumRange(daily, mondayKey(), today))));
-    tiles.appendChild(tile('听过的歌', trackCount + ' 首'));
+    tiles.appendChild(tile('累计收听', fmtDur(total), parts.tiles));
+    tiles.appendChild(tile('今天', fmtDur(daily[today]), parts.tiles));
+    tiles.appendChild(tile('本周', fmtDur(sumRange(daily, mondayKey(), today)), parts.tiles));
+    tiles.appendChild(tile('听过的歌', trackCount + ' 首', parts.tiles));
     view.appendChild(tiles);
 
-    view.appendChild(block('近 ' + TREND_DAYS + ' 天收听', '悬停查看当天时长', trendBars(daily)));
+    view.appendChild(block('近 ' + TREND_DAYS + ' 天收听', '悬停查看当天时长', trendBars(daily, parts.days)));
 
     const recent = U.el('div', { class: 'stats-cols' });
     recent.appendChild(block('最常听的歌', 'Top ' + TOP_LIMIT, topTracks(tracks)));
@@ -210,6 +305,7 @@
     view.appendChild(recent);
 
     root.replaceChildren(view);
+    startLive(view, parts);
   }
 
   MU.statsView = { render, fmtDur };
