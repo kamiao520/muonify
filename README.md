@@ -18,7 +18,7 @@
 
 到 [Releases](https://github.com/kamiao520/muonify-desktop/releases) 下载：
 
-- **安装包**：`Muonify-Setup-<版本>.exe`
+- **安装包**：`Muonify-Setup-<版本>-x64.exe`
 
 安装包没有代码签名，SmartScreen 会提示“未知发布者”。这是未签名程序的正常提示，点“更多信息 → 仍要运行”即可。
 

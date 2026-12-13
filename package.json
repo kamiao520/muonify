@@ -50,7 +50,7 @@
       "include": "build/installer.nsh",
       "createDesktopShortcut": true,
       "installerIcon": "build/icon.ico",
-      "artifactName": "Muonify-Setup-${version}.exe",
+      "artifactName": "Muonify-Setup-${version}-${arch}.exe",
       "shortcutName": "Muonify"
     },
     "extraResources": [
