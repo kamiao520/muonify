@@ -62,6 +62,11 @@
       this.bind();
       this.stage.dataset.style = this.style;
       this.root.dataset.style = this.style;
+      // 瀑布版式的打击轨道：只挂一次，版式 / 开合由它自己判断
+      if (MU.lyricsFx && this.stage) {
+        MU.lyricsFx.attach(this.stage);
+        MU.lyricsFx.setStyle(this.style);
+      }
     }
 
     /** 收成一个按钮，只显示当前选中的样式，点开才是列表 */
@@ -123,6 +128,7 @@
       }
       const label = this.styleTrigger && this.styleTrigger.querySelector('.lyr__style-label');
       if (label) label.textContent = labelOf(next);
+      if (MU.lyricsFx) MU.lyricsFx.setStyle(next);
       // 从隐藏面板的版式切回经典时，波形可能还停在合成态
       if (this.wave && next === 'classic') this.wave.retryPeaks();
       // re-center after layout shift
@@ -420,6 +426,7 @@
       // 首次拿到歌曲时这一层还是隐藏的，解码波形要等真正打开再补
       if (this.wave) this.wave.retryPeaks();
       requestAnimationFrame(() => this.scrollToActive(true));
+      if (MU.lyricsFx) MU.lyricsFx.onOpen();
       if (MU.rhythm) MU.rhythm.onOpen();
     }
 
@@ -431,6 +438,7 @@
       document.body.classList.remove('lyr-open');
       // 收起后别让视频还在后台解码
       this.setBgVideo(false);
+      if (MU.lyricsFx) MU.lyricsFx.onClose();
       if (MU.rhythm) MU.rhythm.onClose();
     }
 
@@ -441,6 +449,7 @@
 
     async onTrack(track) {
       if (MU.rhythm) MU.rhythm.onTrack(track);
+      if (MU.lyricsFx) MU.lyricsFx.onTrack(track);
       this.track = track;
       this.active = -2;
       this._curLine = -2;
@@ -550,6 +559,7 @@
         return;
       }
       this.renderLines(this.doc);
+      if (MU.lyricsFx) MU.lyricsFx.setLyrics(this.doc, this.track);
       if (MU.rhythm) MU.rhythm.onLyrics(this.track, this.doc);
       // 打开时先按当前播放位置把高亮定好，否则暂停状态下没有「当前句」，
       // 行高也全是缩小版，滚动位置会按错的尺寸算。
@@ -557,18 +567,20 @@
       const idx = MU.lyricParser.activeIndex(this.doc.lines, t);
       this.updateLineStates(idx);
       this._curLine = idx;
+      if (MU.lyricsFx) MU.lyricsFx.setActiveLine(this.lineEls[idx]);
       requestAnimationFrame(() => this.scrollToActive(true));
     }
 
-    /* 清空歌词时保留节奏覆盖层：它常驻在 stage 里，不能跟着歌词一起删 */
+    /* 清空歌词时保留节奏覆盖层与瀑布特效层：它们常驻在 stage 里，不能跟着歌词一起删 */
     clearStage() {
       for (const child of Array.from(this.stage.children)) {
-        if (child.id !== 'rhythm') child.remove();
+        if (child.id !== 'rhythm' && child.id !== 'lyr-fx') child.remove();
       }
     }
 
     renderEmpty(title, desc) {
       this.clearStage();
+      if (MU.lyricsFx) MU.lyricsFx.setLyrics(null, this.track);
       const wrap = U.el('div', { class: 'lyr__none' }, [
         U.el('strong', { text: title }),
         U.el('div', { text: desc }),
@@ -663,6 +675,7 @@
         // 索引必须先落位再滚动：scrollToActive 读的是 this._curLine，
         // 先滚后写会让每一次切句都按「上一句」定位，整块歌词永久低一行。
         this._curLine = idx;
+        if (MU.lyricsFx) MU.lyricsFx.setActiveLine(this.lineEls[idx]);
         this.scrollToActive(false, idx);
       }
       if (idx >= 0) this.paintWords(idx, t);
