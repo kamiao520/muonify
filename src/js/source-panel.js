@@ -518,6 +518,7 @@
             st.qr = null;
             // 账号换了，缓存里那份「已喜欢」就不能再当真
             if (MU.sources && MU.sources.invalidateLiked) MU.sources.invalidateLiked(id);
+            if (MU.sources && MU.sources.invalidateSourceData) MU.sources.invalidateSourceData(id);
             if (MU.bus) MU.bus.emit('source:active', { sourceId: st.active, changed: false });
             renderTabs();
             renderCard();

@@ -15,6 +15,13 @@
     lastQuery: '',
   };
 
+  /* 首页每次返回都会重新渲染，发现区/账号歌单如果每次都等网络，
+     就会先闪占位、再整页跳一下。这里短期缓存，返回时首帧直接是完整内容；
+     过期后先用旧内容顶上，再在后台悄悄刷新。 */
+  const CACHE_TTL = 5 * 60 * 1000;
+  const discoveryCache = new Map(); // sourceId -> { at, data, pending }
+  const playlistsCache = new Map();
+
   function available() {
     return !!(api && api.sources);
   }
@@ -67,6 +74,7 @@
   /** 登录成功后调用：没选过就切过去，已经选了也刷新一遍账号和列表 */
   function adopt(id) {
     if (!id) return;
+    invalidateSourceData(id);
     if (!MU.state.sourceActive || MU.state.sourceActive !== id) setActive(id);
     else MU.bus.emit('source:active', { sourceId: id, changed: false });
   }
@@ -192,6 +200,44 @@
     if (!state.list.length) await init(true);
     const id = activeId();
     if (!id) return [];
+
+    const now = Date.now();
+    const rec = playlistsCache.get(id);
+    if (rec) {
+      if (rec.data) {
+        if (now - rec.at > CACHE_TTL && !rec.pending) {
+          rec.pending = fetchPlaylists(id)
+            .then((list) => {
+              rec.data = list;
+              rec.at = Date.now();
+              return list;
+            })
+            .catch(() => null)
+            .finally(() => {
+              rec.pending = null;
+            });
+        }
+        return rec.data;
+      }
+      if (rec.pending) return rec.pending;
+    }
+
+    const entry = rec || { at: 0, data: null, pending: null };
+    playlistsCache.set(id, entry);
+    entry.pending = fetchPlaylists(id)
+      .then((list) => {
+        entry.data = list;
+        entry.at = Date.now();
+        return list;
+      })
+      .catch(() => [])
+      .finally(() => {
+        entry.pending = null;
+      });
+    return entry.pending;
+  }
+
+  async function fetchPlaylists(id) {
     try {
       return await api.sources.playlists(id);
     } catch {
@@ -202,11 +248,66 @@
   async function discovery(sourceId) {
     if (!available()) return { ok: false, error: '需要桌面版' };
     if (!state.list.length) await init(true);
+    const id = sourceId || activeId() || '';
+
+    const now = Date.now();
+    const rec = discoveryCache.get(id);
+    if (rec) {
+      if (rec.data) {
+        if (now - rec.at > CACHE_TTL && !rec.pending) {
+          rec.pending = fetchDiscovery(id)
+            .then((r) => {
+              if (r && r.ok) {
+                rec.data = r;
+                rec.at = Date.now();
+              }
+              return r;
+            })
+            .catch(() => null)
+            .finally(() => {
+              rec.pending = null;
+            });
+        }
+        return rec.data;
+      }
+      if (rec.pending) return rec.pending;
+    }
+
+    const entry = rec || { at: 0, data: null, pending: null };
+    discoveryCache.set(id, entry);
+    entry.pending = fetchDiscovery(id)
+      .then((r) => {
+        if (r && r.ok) {
+          entry.data = r;
+          entry.at = Date.now();
+        }
+        return r;
+      })
+      .catch((err) => ({ ok: false, error: String((err && err.message) || err) }))
+      .finally(() => {
+        entry.pending = null;
+      });
+    return entry.pending;
+  }
+
+  async function fetchDiscovery(id) {
     try {
-      const r = await api.sources.discovery(sourceId || activeId() || null);
+      const r = await api.sources.discovery(id || null);
       return r || { ok: false, error: '没有返回内容' };
     } catch (err) {
       return { ok: false, error: String((err && err.message) || err) };
+    }
+  }
+
+  /** 登录/退出/换账号后，旧账号的歌单和推荐不能再用 */
+  function invalidateSourceData(sourceId) {
+    const id = sourceId || activeId() || '';
+    if (id) {
+      discoveryCache.delete(id);
+      playlistsCache.delete(id);
+    } else {
+      discoveryCache.clear();
+      playlistsCache.clear();
     }
   }
 
@@ -468,6 +569,7 @@
     account,
     playlists,
     discovery,
+    invalidateSourceData,
     playlistTracks,
     activeId,
     activeSource,
