@@ -16,7 +16,7 @@
 
 支持 Windows 10 / 11 64 位，暂不支持 32 位系统。
 
-到 [Releases](https://github.com/kamiao520/muonify-desktop/releases) 下载：
+到 [Releases](https://github.com/kamiao520/muonify/releases) 下载：
 
 - **安装包**：`Muonify-Setup-<版本>-x64.exe`
 
