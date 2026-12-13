@@ -1384,6 +1384,56 @@ ipcMain.on('state:save-sync', (e, data) => {
   }
 });
 
+/* ---------------- 听歌统计持久化 ----------------
+   独立文件，不放进设置状态：统计写入频率高，混在一起会让状态文件的
+   重写次数成倍上升，异常退出时也容易一起损坏。 */
+function statsPath() {
+  return path.join(app.getPath('userData'), 'listen-stats.json');
+}
+
+async function writeStatsAtomic(data) {
+  const target = statsPath();
+  const tmp = target + '.tmp';
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(tmp, JSON.stringify(data), 'utf8');
+  await fs.rename(tmp, target);
+}
+
+function writeStatsAtomicSync(data) {
+  const target = statsPath();
+  const tmp = target + '.tmp';
+  fssync.mkdirSync(path.dirname(target), { recursive: true });
+  fssync.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+  fssync.renameSync(tmp, target);
+}
+
+ipcMain.handle('stats:load', async () => {
+  try {
+    return JSON.parse(await fs.readFile(statsPath(), 'utf8'));
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('stats:save', async (_e, data) => {
+  try {
+    await writeStatsAtomic(data);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+/* 关窗时同步落盘，避免统计的最后一段丢失 */
+ipcMain.on('stats:save-sync', (e, data) => {
+  try {
+    writeStatsAtomicSync(data);
+    e.returnValue = true;
+  } catch {
+    e.returnValue = false;
+  }
+});
+
 ipcMain.handle('app:openExternal', (_e, url) => {
   if (/^https?:/.test(url)) shell.openExternal(url);
 });

@@ -12,7 +12,9 @@ const REAL_DIR = path.join(process.env.APPDATA || os.homedir(), 'Muonify');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const out = (...a) => process.stdout.write('RESULT ' + a.join(' ') + '\n');
 
-async function openApp(port) {
+async function openApp(port, opts) {
+  /* keepUserData：关窗后保留临时目录，供测试检查落盘文件（默认清掉） */
+  const keepUserData = !!(opts && opts.keepUserData);
   fs.mkdirSync(SHOTS, { recursive: true });
   const env = Object.assign({}, process.env);
   delete env.ELECTRON_RUN_AS_NODE;
@@ -72,8 +74,10 @@ async function openApp(port) {
       await wait(300);
       // 先删 junction 再删临时目录，避免递归删除跟到真实 sources。
       // junction 在 Windows 的 Node 里 isSymbolicLink() 为 false，只能靠非递归 rm 删链接本身
-      try { if (fs.existsSync(link)) fs.rmSync(link, { recursive: false, force: true }); } catch {}
-      try { fs.rmSync(UD, { recursive: true, force: true }); } catch {}
+      if (!keepUserData) {
+        try { if (fs.existsSync(link)) fs.rmSync(link, { recursive: false, force: true }); } catch {}
+        try { fs.rmSync(UD, { recursive: true, force: true }); } catch {}
+      }
     },
   };
 }

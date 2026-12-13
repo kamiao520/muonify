@@ -64,6 +64,11 @@ const api = {
   // 关窗时用：同步等主进程写完，避免窗口销毁导致异步请求丢失
   saveStateSync: (data) => ipcRenderer.sendSync('state:save-sync', data),
 
+  // 听歌统计（独立文件，写入频率与状态分开）
+  loadStats: () => ipcRenderer.invoke('stats:load'),
+  saveStats: (data) => ipcRenderer.invoke('stats:save', data),
+  saveStatsSync: (data) => ipcRenderer.sendSync('stats:save-sync', data),
+
   // misc
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   version: () => ipcRenderer.invoke('app:version'),
