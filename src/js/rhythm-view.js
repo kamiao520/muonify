@@ -18,6 +18,11 @@
   const AUTO_DELAY = 5000;    // 纯音乐歌词显示后自动进入的等待
   const MIN_RMS = 0.006;      // 极安静段落的下限，防止把底噪当鼓点
 
+  /* 落线反馈：普通拍也要震，强弱用振幅 / 持续 / 冷却区分 */
+  const SHAKE_AMP = { 1: 1.1, 2: 2.8, 3: 5.2 };
+  const SHAKE_DUR = { 1: 0.12, 2: 0.18, 3: 0.24 };
+  const SHAKE_CD = { 1: 0.05, 2: 0.1, 3: 0.3 };
+
   function isInstrumental(track, doc) {
     if (!track) return false;
     if (String(track.language || '').indexOf('纯音乐') >= 0) return true;
@@ -110,6 +115,8 @@
       this._tickAt = 0;
       this._shakeAt = 0;
       this._shakeAmp = 0;
+      this._shakeDur = 0;
+      this._lastImpact = { at: 0, lv: 0 };
       this._lastAudioAt = 0;
     }
 
@@ -342,9 +349,10 @@
       const W = this._w, H = this._h;
       const judgeY = JUDGE_Y * H;
       g.clearRect(0, 0, W, H);
-      // 重音/高潮时画面轻微震动
+      // 重音/高潮时画面轻微震动（每档持续不同，见 SHAKE_DUR）
+      const shakeDur = this._shakeDur || 0.24;
       const shake = (this._shakeAt && !(MU.state && MU.state.reduceMotion))
-        ? Math.min(1, Math.max(0, 1 - (now - this._shakeAt) / 0.24))
+        ? Math.min(1, Math.max(0, 1 - (now - this._shakeAt) / shakeDur))
         : 0;
       if (shake > 0) {
         g.save();
@@ -420,6 +428,7 @@
 
     _drawNotes(g, now) {
       const keep = [];
+      let impactLv = 0;
       for (const n of this.notes) {
         const p = (now - n.t0) / (n.travel || TRAVEL_MS / 1000);
         if (p >= 1) {
@@ -427,21 +436,8 @@
           this.ripples.push({ lane: n.lane, at: now, strong: lv >= 2, level: lv });
           this._beatAt = now;   // 落线即拍点：判定线跟着音乐呼吸
           if (lv >= 2) this._strongAt = now;
-          if (lv >= 3) {
-            if (now - (this._climaxAt || 0) > 0.3) {
-              this._climaxAt = now;
-              this._shakeAt = now;
-              this._shakeAmp = 5;
-              this._flash(3);
-              this._tick(3);
-            }
-          } else if (lv === 2 && now - (this._tickAt || 0) > 0.1) {
-            this._tickAt = now;
-            this._shakeAt = now;
-            this._shakeAmp = 2.5;
-            this._flash(2);
-            this._tick(2);
-          }
+          // 同一帧多颗落线只按最高档结算一次
+          if (lv > impactLv) impactLv = lv;
           continue;
         }
         if (p < 0) { keep.push(n); continue; }
@@ -487,6 +483,33 @@
         keep.push(n);
       }
       this.notes = keep;
+      if (impactLv) this._impact(now, impactLv);
+    }
+
+    /* 一次落线反馈：所有档位都会震，强度由振幅、持续、冷却区分。
+       强档可以覆盖刚发生的弱档，弱档不会盖掉强档。 */
+    _impact(now, lv) {
+      const last = this._lastImpact || { at: 0, lv: 0 };
+      if (last.lv >= lv && now - last.at < SHAKE_CD[lv]) return;
+      this._lastImpact = { at: now, lv };
+
+      this._shakeAt = now;
+      this._shakeAmp = SHAKE_AMP[lv];
+      this._shakeDur = SHAKE_DUR[lv];
+
+      if (lv >= 3) {
+        if (now - (this._climaxAt || 0) > 0.3) {
+          this._climaxAt = now;
+          this._flash(3);
+          this._tick(3);
+        }
+      } else if (lv === 2) {
+        if (now - (this._tickAt || 0) > 0.1) {
+          this._tickAt = now;
+          this._flash(2);
+          this._tick(2);
+        }
+      }
     }
 
     /* 音符落到判定线：按普通/重音/高潮三档给不同强度的反馈 */
