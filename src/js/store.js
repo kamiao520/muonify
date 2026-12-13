@@ -53,7 +53,16 @@
 
   async function load() {
     let raw = null;
-    if (api && api.loadState) {
+    // 桌面版：preload 直接同步读快照。正常启动快一点，首启也不用等
+    // 被 Electron 建 profile 卡住的状态 IPC。
+    if (api && api.loadStateSnapshot) {
+      try {
+        raw = api.loadStateSnapshot();
+      } catch {
+        raw = null;
+      }
+    }
+    if (!raw && api && api.loadState) {
       try {
         raw = await api.loadState();
       } catch {

@@ -353,6 +353,9 @@ function createWindow() {
       sandbox: false,
       webSecurity: true,
       backgroundThrottling: false,
+      // 首启时主进程会被 Electron 建 profile 占住，状态 IPC 要排队；
+      // 把 userData 传给 preload，让它直接同步读状态快照，首页不用等 IPC
+      additionalArguments: ['--muonify-user-data=' + app.getPath('userData')],
     },
   });
 

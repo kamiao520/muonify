@@ -44,15 +44,63 @@
   }
 
   /* 没有封面的小方块：沿用占位图的色相算法，同一首每次颜色一样 */
-  function glyphArt(title) {
-    const wrap = U.el('div', { class: 'stats-art' });
+  function artPlaceholder(title) {
     const ph = U.el('div', { class: 'card__placeholder' });
     const text = String(title || '?');
     let hue = 0;
     for (let i = 0; i < text.length; i++) hue = (hue * 31 + text.charCodeAt(i)) % 360;
     ph.style.setProperty('--ph-h', String(hue));
     ph.appendChild(U.el('span', { class: 'ph-letter', text: (Array.from(text)[0] || '?').toUpperCase() }));
-    wrap.appendChild(ph);
+    return ph;
+  }
+
+  /* 统计记录只存「标题 + 歌手」，这里按同一个键去本地库和在线快照里找曲目 */
+  function norm(s) {
+    return String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function keyOf(track) {
+    if (!track) return '';
+    const t = norm(track.title || track.name);
+    const a = norm(track.artist || (Array.isArray(track.artists) ? track.artists.join('/') : ''));
+    return t ? t + '\u0001' + a : '';
+  }
+
+  function coverIndex() {
+    const map = new Map();
+    const add = (track) => {
+      const key = keyOf(track);
+      if (key && !map.has(key)) map.set(key, track);
+    };
+    const lib = MU.library && MU.library.lib;
+    if (lib && Array.isArray(lib.tracks)) for (const t of lib.tracks) add(t);
+    const remote = (MU.state && MU.state.remoteTracks) || {};
+    for (const id in remote) {
+      const snap = remote[id];
+      if (snap) add(Object.assign({ isRemote: true }, snap));
+    }
+    return map;
+  }
+
+  function coverArt(track, title) {
+    const wrap = U.el('div', { class: 'stats-art' });
+    const url = track
+      ? (MU.sources && MU.sources.coverFor ? MU.sources.coverFor(track) : '') || MU.tags.coverUrl(track)
+      : '';
+    if (url) {
+      wrap.appendChild(U.el('img', { src: url, alt: '', loading: 'lazy' }));
+      return wrap;
+    }
+    wrap.appendChild(artPlaceholder(title));
+    // 在线曲目快照没带封面时补一张，回来原地换掉占位
+    if (track && track.isRemote && MU.sources && MU.sources.ensureCover) {
+      MU.sources
+        .ensureCover(track)
+        .then((u) => {
+          if (u && wrap.isConnected) wrap.replaceChildren(U.el('img', { src: u, alt: '', loading: 'lazy' }));
+        })
+        .catch(() => {});
+    }
     return wrap;
   }
 
@@ -114,16 +162,17 @@
 
   function topTracks(tracks) {
     const list = Object.keys(tracks)
-      .map((k) => tracks[k])
+      .map((k) => Object.assign({ key: k }, tracks[k]))
       .filter((r) => r && Number(r.s) > 0)
       .sort((a, b) => b.s - a.s)
       .slice(0, TOP_LIMIT);
+    const index = coverIndex();
 
     const wrap = U.el('div', { class: 'stats-list' });
     list.forEach((r, i) => {
       const row = U.el('div', { class: 'stats-row' });
       row.appendChild(U.el('span', { class: 'stats-row__idx', text: String(i + 1) }));
-      row.appendChild(glyphArt(r.t || '?'));
+      row.appendChild(coverArt(index.get(r.key), r.t || '?'));
       const main = U.el('div', { class: 'stats-row__main' });
       main.appendChild(U.el('div', { class: 'stats-row__title truncate', text: r.t || '未知歌曲' }));
       const artist = r.a || '未知歌手';
@@ -142,9 +191,15 @@
       const r = tracks[k];
       if (!r || !(Number(r.s) > 0)) continue;
       const name = String(r.a || '').trim() || '未知歌手';
-      const cur = map.get(name) || { name, sec: 0, plays: 0 };
-      cur.sec += Number(r.s) || 0;
+      const sec = Number(r.s) || 0;
+      const cur = map.get(name) || { name, sec: 0, plays: 0, topKey: '', topSec: 0 };
+      cur.sec += sec;
       cur.plays += Number(r.p) || 0;
+      // 歌手没有独立头像，用他最常听那首歌的封面
+      if (sec > cur.topSec) {
+        cur.topSec = sec;
+        cur.topKey = k;
+      }
       map.set(name, cur);
     }
     const list = Array.from(map.values())
@@ -152,10 +207,12 @@
       .slice(0, TOP_LIMIT);
 
     const max = list.length ? list[0].sec : 0;
+    const index = coverIndex();
     const wrap = U.el('div', { class: 'stats-list' });
     list.forEach((a, i) => {
       const row = U.el('div', { class: 'stats-row stats-row--artist' });
       row.appendChild(U.el('span', { class: 'stats-row__idx', text: String(i + 1) }));
+      row.appendChild(coverArt(index.get(a.topKey), a.name));
       const main = U.el('div', { class: 'stats-row__main' });
       main.appendChild(U.el('div', { class: 'stats-row__title truncate', text: a.name }));
       const bar = U.el('div', { class: 'stats-meter' });

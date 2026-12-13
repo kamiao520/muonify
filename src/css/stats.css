@@ -145,6 +145,19 @@
 .stats-art .card__placeholder {
   font-size: 15px;
 }
+.stats-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* 歌手没有独立头像：用代表作封面裁成圆形，和歌曲列表区分开 */
+.stats-row--artist .stats-art {
+  border-radius: 50%;
+}
+.stats-row--artist .stats-art .card__placeholder {
+  border-radius: 50%;
+}
 .stats-row__main {
   flex: 1;
   min-width: 0;

@@ -1,6 +1,29 @@
 'use strict';
 
 const { contextBridge, ipcRenderer } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+
+/* 主进程把 userData 通过 additionalArguments 传进来：首启时状态 IPC 可能被
+   Electron 建 profile 卡住十几秒，这里同步读一份快照，首页先画出来。
+   主文件坏了就退回上一份完整备份，和主进程 state:load 的兜底一致。 */
+function loadStateSnapshot() {
+  const arg = process.argv.find((a) => a.startsWith('--muonify-user-data='));
+  const dir = arg ? arg.slice('--muonify-user-data='.length) : '';
+  if (!dir) return null;
+  let found = false;
+  for (const name of ['muonium-state.json', 'muonium-state.json.bak']) {
+    const file = path.join(dir, name);
+    if (!fs.existsSync(file)) continue;
+    found = true;
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (data && typeof data === 'object') return data;
+    } catch {}
+  }
+  // 第一次安装还没有状态文件：明确返回空对象，按默认值直接启动，别再去等状态 IPC
+  return found ? null : {};
+}
 
 const api = {
   isElectron: true,
@@ -59,6 +82,7 @@ const api = {
   bgReveal: (id) => ipcRenderer.invoke('bg:reveal', id),
 
   // state
+  loadStateSnapshot,
   loadState: () => ipcRenderer.invoke('state:load'),
   saveState: (data) => ipcRenderer.invoke('state:save', data),
   // 关窗时用：同步等主进程写完，避免窗口销毁导致异步请求丢失

@@ -68,7 +68,8 @@ function readDisk() {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const url = window.muonium.mediaUrl(${JSON.stringify(file)});
     const track = { id: 'listen-test', title: 'Listen Test', artist: 'Tester', path: ${JSON.stringify(file)}, url, duration: ${DUR}, isRemote: false };
-    MU.player.load(track, true);
+    // 只留测试曲目：否则拖到曲尾会自动切到恢复队列里的真实歌曲，统计多出一条，断言失真
+    MU.player.setQueue([track], 0, { autoplay: true });
     await wait(3600);
     MU.listenStats.flush();
     await wait(400);
