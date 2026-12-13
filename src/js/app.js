@@ -337,6 +337,62 @@
   const navStack = [];
   let navSilent = false;
 
+  /* ---------- 滚动位置 ----------
+     .stage 带 scroll-behavior: smooth，直接赋值 scrollTop 也会变成一段
+     从顶部落下来的动画；而首页的榜单/推荐是异步填的，返回瞬间高度不够，
+     目标位置会被夹到顶部。所以这里：瞬时落位 + 短窗口内校正，用户一动
+     手就立刻放弃，不抢滚动。 */
+  let restoreToken = 0;
+
+  function setStageTop(stage, top) {
+    if (!stage) return;
+    // .stage 是 scroll-behavior: smooth，普通赋值会变成动画；
+    // behavior: 'instant' 能绕过 CSS 设置，直接落位
+    try {
+      stage.scrollTo({ top, behavior: 'instant' });
+    } catch {
+      const prev = stage.style.scrollBehavior;
+      stage.style.scrollBehavior = 'auto';
+      stage.scrollTop = top;
+      stage.style.scrollBehavior = prev;
+    }
+  }
+
+  function restoreStageTop(target) {
+    const stage = $('#stage');
+    if (!stage || !(target > 0)) return;
+    const token = ++restoreToken;
+    const delays = [0, 150, 350, 700, 1200, 2000];
+    let i = 0;
+    const stop = () => {
+      window.removeEventListener('wheel', cancel, true);
+      window.removeEventListener('touchstart', cancel, true);
+      window.removeEventListener('mousedown', cancel, true);
+      window.removeEventListener('keydown', cancel, true);
+    };
+    const cancel = () => {
+      stop();
+      if (restoreToken === token) restoreToken++;
+    };
+    const step = () => {
+      if (restoreToken !== token) {
+        stop();
+        return;
+      }
+      // 不因为「这次到位了」就提前收手：首页的榜单/推荐会在几百毫秒内
+      // 再次改变高度，位置还会被重新夹住，所以整个窗口内持续对齐
+      setStageTop(stage, target);
+      i++;
+      if (i < delays.length) setTimeout(step, delays[i] - delays[i - 1]);
+      else stop();
+    };
+    window.addEventListener('wheel', cancel, true);
+    window.addEventListener('touchstart', cancel, true);
+    window.addEventListener('mousedown', cancel, true);
+    window.addEventListener('keydown', cancel, true);
+    step();
+  }
+
   function currentEntry() {
     const stage = $('#stage');
     return { view: app.view, onlineList: app.onlineList, album: app.album, scrollTop: stage ? stage.scrollTop : 0 };
@@ -374,6 +430,8 @@
       }
     }
 
+    // 新的跳转会打断还没走完的滚动恢复
+    restoreToken++;
     if (view === 'party') {
       app.view = 'party';
     } else {
@@ -387,8 +445,7 @@
     // 换页先清掉上一页的歌单上下文：随机播放不能还拿着上一页的歌
     if (MU.player && MU.player.clearPageContext) MU.player.clearPageContext();
     render();
-    const stage = $('#stage');
-    if (stage) stage.scrollTop = 0;
+    setStageTop($('#stage'), 0);
   }
 
   /** 返回上一页；没有历史就退回 fallback（详情页兜底回它所属的列表） */
@@ -404,8 +461,7 @@
       entry.view === 'onlineList' ? entry.onlineList : entry.view === 'album' ? { album: entry.album } : undefined
     );
     navSilent = false;
-    const stage = $('#stage');
-    if (stage && entry.scrollTop) stage.scrollTop = entry.scrollTop;
+    restoreStageTop(entry.scrollTop);
   }
 
   MU.nav = { back: goBack, canBack: () => navStack.length > 0 };
@@ -430,7 +486,7 @@
     else MU.views.renderHome(stage);
 
     renderFolders();
-    stage.scrollTop = scrollTop;
+    setStageTop(stage, scrollTop);
     // 新页面已经替换掉旧内容，这里把刚摘下来的表格从同步表里清掉
     if (MU.views.pruneTables) MU.views.pruneTables();
     MU.views.syncCurrentRows();
