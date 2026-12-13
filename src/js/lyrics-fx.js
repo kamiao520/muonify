@@ -9,11 +9,13 @@
   const MU = window.MU;
   const U = MU.util;
 
-  const FALL = 0.42;          // 粒子从顶部落到当前行的时间（秒）
+  const FALL = 0.42;          // 主轨粒子从顶部落到当前行的时间（秒）
+  const SIDE_FAST = 0.92;     // 副轨速度差 8%
+  const SIDE_SLOW = 1.08;
   const MAX_PARTICLES = 28;
   const MAX_IMPACTS = 12;
   const MAX_SPARKS = 80;
-  const HIT_PAD = 8;          // 命中窗口（px）
+  const FRAME_BUDGET = 28;    // 连续 3 帧超过这个耗时就降级
   const BEAT_TOL = 0.16;      // 拍点与句首的接近判定（秒）
 
   function clamp(v, a, b) {
@@ -58,9 +60,23 @@
       this._cursor = 0;
       this._hitTimer = 0;
 
+      // 副轨：右侧细流按拍点走，背景斜向按时间常流
+      this._diagAt = 0;
+      // 实时低频 onset：没有离线网格时先让画面动起来
+      this._spec = null;
+      this._lowAvg = 0;
+      this._lastLiveAt = 0;
+      this._lastAudioT = 0;
+
+      // 性能：连续慢帧后减半粒子并关掉溅射与副轨
+      this.degraded = false;
+      this._slowStreak = 0;
+      this.stats = { frames: 0, slowFrames: 0, maxMs: 0, degraded: false };
+
       // 诊断用
       this.hits = 0;
       this.spawned = 0;
+      this.sideSpawned = 0;
     }
 
     /* ---------------- 生命周期 ---------------- */
@@ -93,8 +109,12 @@
 
     setStyle(style) {
       this.enabled = style === 'cascade';
-      if (this.enabled) this._refreshTheme();
-      else this._clear();
+      if (this.enabled) {
+        this._refreshTheme();
+        this._resetPerf();
+      } else {
+        this._clear();
+      }
       this._syncLoop();
     }
 
@@ -116,6 +136,7 @@
       this.lineEl = null;
       this._grid = null;
       this._gridToken++;
+      this._resetPerf();
       this._clear();
       this._syncLoop();
     }
@@ -125,6 +146,9 @@
       if (track) this.track = track;
       this._refreshTheme();
       this._grid = null;
+      this._lowAvg = 0;
+      this._lastLiveAt = 0;
+      this._diagAt = 0;
       this._resetCursor(this._now());
       this._loadGrid();
     }
@@ -132,9 +156,21 @@
     setActiveLine(el) {
       // 切句瞬间把上一行的命中状态清掉，避免竖条停在被砸宽的样子
       if (this.lineEl && this.lineEl !== el && this.lineEl.style) {
-        this.lineEl.style.setProperty('--cascade-hit', '0');
+        this._releaseLine(this.lineEl);
       }
       this.lineEl = el || null;
+    }
+
+    _resetPerf() {
+      this.degraded = false;
+      this._slowStreak = 0;
+      this.stats.degraded = false;
+    }
+
+    _releaseLine(el) {
+      if (!el || !el.style) return;
+      el.style.setProperty('--cascade-hit', '0');
+      el.style.setProperty('--cascade-glow', '0');
     }
 
     /* ---------------- 节拍 ---------------- */
@@ -196,6 +232,34 @@
       return idx % 4 === 0 ? 2 : 1;
     }
 
+    /* 离线网格还没就绪时，用低频 onset 兜底：只取明显抬起的强拍，
+       粒子从半空补一段短落，命中仍然落在当前行 */
+    _liveOnset(t) {
+      if (this._grid) return;
+      const an = MU.player && MU.player.analyser;
+      if (!an) return;
+      const bins = an.frequencyBinCount;
+      if (!this._spec || this._spec.length !== bins) this._spec = new Uint8Array(bins);
+      an.getByteFrequencyData(this._spec);
+      const hi = Math.min(bins, 12);
+      let low = 0;
+      for (let i = 1; i < hi; i++) low += this._spec[i];
+      low = low / Math.max(1, hi - 1) / 255;
+
+      const dt = this._lastAudioT ? Math.min(0.1, Math.max(0.001, t - this._lastAudioT)) : 1 / 60;
+      this._lastAudioT = t;
+      const avg = this._lowAvg;
+      this._lowAvg = avg ? avg + (low - avg) * (1 - Math.exp(-dt / 0.22)) : low;
+      if (!avg) return;
+      const rise = low - avg;
+      const gate = Math.max(0.02, avg * 0.22);
+      if (rise > gate * 1.8 && low > 0.09 && t - this._lastLiveAt > 0.3) {
+        this._lastLiveAt = t;
+        // born 往前挪，视觉上像是已经下落到半空，不在判定线上凭空出现
+        this._spawn(t + 0.02, t, rise > gate * 3 ? 2 : 1, 'main', t - FALL * 0.7);
+      }
+    }
+
     /* ---------------- 循环 ---------------- */
 
     _now() {
@@ -248,13 +312,40 @@
         this._particles = [];
         this._impacts = [];
         this._sparks = [];
+        this._lowAvg = 0;
+        this._lastLiveAt = 0;
+        this._diagAt = 0;
       }
       this._lastT = t;
       this._reduce = !!(MU.state && MU.state.reduceMotion);
 
+      const started = performance.now();
+      this._liveOnset(t);
       this._schedule(t);
+      this._scheduleSide(t);
       this._update(t);
       this._draw(t);
+      this._meter(performance.now() - started);
+    }
+
+    /* 连续 3 帧超过 28ms 就减半粒子、关掉溅射与副轨，先保歌词可读 */
+    _meter(cost) {
+      const st = this.stats;
+      st.frames++;
+      if (cost > st.maxMs) st.maxMs = cost;
+      if (cost > FRAME_BUDGET) {
+        this._slowStreak++;
+        st.slowFrames++;
+        if (this._slowStreak >= 3 && !this.degraded) {
+          this.degraded = true;
+          st.degraded = true;
+          this._particles = this._particles.filter((p) => p.main);
+          this._sparks = [];
+          this._impacts = this._impacts.slice(-4);
+        }
+      } else {
+        this._slowStreak = 0;
+      }
     }
 
     _schedule(t) {
@@ -269,23 +360,51 @@
         this._cursor++;
         if (bt < t - 0.08) continue;
         this._spawn(bt, t, this._levelFor(bt, idx));
+        // 行右侧细流：隔一拍补一颗，速度差 8%，不参与命中反馈
+        if (idx % 2 === 1) {
+          this._spawn(t + (bt - t) * SIDE_FAST, t, 1, 'right');
+        }
       }
     }
 
-    _spawn(landAt, t, level) {
-      if (this._particles.length >= MAX_PARTICLES) return;
-      this._particles.push({ born: t, landAt, level, off: 0, main: true, p: 0 });
+    /* 背景斜向副轨按时间常流，和拍点解耦，让画面一直在动 */
+    _scheduleSide(t) {
+      if (this.degraded) return;
+      if (this._diagAt && t - this._diagAt < 0.34) return;
+      this._diagAt = t;
+      this._spawn(t + FALL * SIDE_SLOW, t, 1, 'diag');
+    }
+
+    _spawn(landAt, t, level, lane, born) {
+      const cap = this.degraded ? Math.floor(MAX_PARTICLES / 2) : MAX_PARTICLES;
+      if (this._particles.length >= cap) return;
+      const main = !lane || lane === 'main';
+      this._particles.push({
+        born: born == null ? t : born,
+        landAt,
+        level,
+        off: 0,
+        main,
+        lane: main ? 'main' : lane,
+        p: 0,
+      });
+      if (!main) {
+        this.sideSpawned++;
+        return;
+      }
       this.spawned++;
+      if (this.degraded) return;
       const extra = level >= 3 ? 3 : level === 2 ? 2 : 0;
       for (let i = 0; i < extra; i++) {
-        if (this._particles.length >= MAX_PARTICLES) break;
+        if (this._particles.length >= cap) break;
         const dir = i % 2 === 0 ? 1 : -1;
         this._particles.push({
-          born: t + i * 0.02,
+          born: (born == null ? t : born) + i * 0.02,
           landAt,
           level,
           off: dir * (8 + i * 4),
           main: false,
+          lane: 'main',
           p: 0,
         });
       }
@@ -304,7 +423,12 @@
       const r = el.getBoundingClientRect();
       const s = this.stage.getBoundingClientRect();
       if (!r.height) return null;
-      return { x: r.left - s.left + 66, y: r.top - s.top + r.height / 2, el };
+      return {
+        x: r.left - s.left + 66,
+        rightX: Math.min(this._w - 12, r.right - s.left - 26),
+        y: r.top - s.top + r.height / 2,
+        el,
+      };
     }
 
     _update(t) {
@@ -314,7 +438,8 @@
         const span = Math.max(0.05, p.landAt - p.born);
         p.p = clamp((t - p.born) / span, 0, 1);
         if (p.p >= 1) {
-          if (target) this._impact(p, target, t);
+          // 副轨只负责流动，不触发命中反馈
+          if (p.main && target) this._impact(p, target, t);
           continue;
         }
         keep.push(p);
@@ -339,6 +464,7 @@
     }
 
     _spawnSpark(x, y, level, t) {
+      if (this.degraded) return;
       const a = Math.random() * Math.PI * 2;
       const sp = 60 + Math.random() * 140;
       this._sparks.push({
@@ -355,10 +481,15 @@
     _feedback(level, el) {
       if (!el) return;
       const v = level >= 3 ? 1 : level === 2 ? 0.62 : 0.32;
-      el.style.setProperty('--cascade-hit', String(v));
+      // reduceMotion 下只保留亮度脉冲，不改变竖条宽度
+      if (!this._reduce) el.style.setProperty('--cascade-hit', String(v));
+      el.style.setProperty('--cascade-glow', String(v));
       clearTimeout(this._hitTimer);
       this._hitTimer = setTimeout(() => {
-        if (el.isConnected) el.style.setProperty('--cascade-hit', '0');
+        if (el.isConnected) {
+          el.style.setProperty('--cascade-hit', '0');
+          el.style.setProperty('--cascade-glow', '0');
+        }
       }, 170);
 
       if (this._reduce || typeof el.animate !== 'function') return;
@@ -383,14 +514,17 @@
     }
 
     _releaseHit() {
-      const el = this.lineEl;
-      if (el && el.style) el.style.setProperty('--cascade-hit', '0');
+      this._releaseLine(this.lineEl);
     }
 
     _clear() {
       this._particles = [];
       this._impacts = [];
       this._sparks = [];
+      this._lowAvg = 0;
+      this._lastLiveAt = 0;
+      this._lastAudioT = 0;
+      this._diagAt = 0;
       if (this.g) this.g.clearRect(0, 0, this._w, this._h);
       this._releaseHit();
     }
@@ -428,36 +562,92 @@
       const c2 = this._colors.b;
       const top = -18;
 
+      // 副轨先画：右侧细流贴着当前行，背景斜向横穿画面，都不抢文字
+      for (const p of this._particles) {
+        if (p.main) continue;
+        const endY = p.lane === 'right' && target ? target.y : this._h * 0.9;
+        const y = top + (endY - top) * p.p * p.p;
+        let x;
+        let alpha;
+        let len;
+        if (p.lane === 'right') {
+          if (!target) continue;
+          x = target.rightX;
+          alpha = 0.3;
+          len = 9;
+        } else {
+          x = this._w * 0.12 + 26 * p.p;
+          alpha = 0.13;
+          len = 12;
+        }
+        const grad = g.createLinearGradient(0, y - len, 0, y + 2);
+        grad.addColorStop(0, hexA(c1, 0));
+        grad.addColorStop(1, hexA(c1, alpha));
+        g.strokeStyle = grad;
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(x, y - len);
+        g.lineTo(x, y);
+        g.stroke();
+        g.fillStyle = hexA(c1, alpha + 0.12);
+        g.beginPath();
+        g.arc(x, y, p.lane === 'right' ? 1.5 : 1.2, 0, Math.PI * 2);
+        g.fill();
+      }
+
       if (target) {
         for (const p of this._particles) {
+          if (!p.main) continue;
           const y = top + (target.y - top) * p.p * p.p;
           const x = target.x + (p.off || 0);
-          const grad = g.createLinearGradient(0, y - 30, 0, y + 3);
+          const trail = p.level >= 3 ? 28 : p.level === 2 ? 22 : 18;
+          const grad = g.createLinearGradient(0, y - trail, 0, y + 3);
           grad.addColorStop(0, hexA(c1, 0));
-          grad.addColorStop(1, hexA(c1, p.main ? 0.6 : 0.3));
+          grad.addColorStop(1, hexA(c1, 0.6));
           g.strokeStyle = grad;
-          g.lineWidth = p.main ? 2 : 1;
+          g.lineWidth = 2;
           g.beginPath();
-          g.moveTo(x, y - (p.main ? 30 : 16));
+          g.moveTo(x, y - trail);
           g.lineTo(x, y);
           g.stroke();
 
+          // 3 段残影，越往上越淡越小
+          for (let k = 1; k <= 3; k++) {
+            g.fillStyle = hexA(c1, 0.24 / k);
+            g.beginPath();
+            g.arc(x, y - k * 6, Math.max(0.8, 3.2 - k * 0.7), 0, Math.PI * 2);
+            g.fill();
+          }
+
+          // L3 短暂色散：左右各偏 1px 的红/青残像
+          if (p.level >= 3 && p.p > 0.55) {
+            g.fillStyle = 'rgba(255,92,92,0.28)';
+            g.beginPath();
+            g.arc(x - 1.2, y, 3.6, 0, Math.PI * 2);
+            g.fill();
+            g.fillStyle = 'rgba(92,220,255,0.24)';
+            g.beginPath();
+            g.arc(x + 1.2, y, 3.6, 0, Math.PI * 2);
+            g.fill();
+          }
+
           g.save();
           g.shadowColor = hexA(c1, 0.9);
-          g.shadowBlur = p.main ? 16 : 8;
+          g.shadowBlur = p.level >= 3 ? 18 : 12;
           g.fillStyle = hexA(p.level >= 2 ? c2 : c1, 0.95);
           g.beginPath();
-          g.arc(x, y, p.main ? 4 : 2.2, 0, Math.PI * 2);
+          g.arc(x, y, 4, 0, Math.PI * 2);
           g.fill();
           g.restore();
 
-          // 落点准星：命中前 18% 的行程里浮出一圈
-          if (p.main && p.p > 0.82) {
-            const k = (p.p - 0.82) / 0.18;
-            g.strokeStyle = hexA(c1, 0.4 * (1 - k * 0.35));
+          // 落点准星：命中前 120ms，从 8px 外扩到 14px
+          const remain = p.landAt - t;
+          if (remain > 0 && remain <= 0.12) {
+            const k = 1 - remain / 0.12;
+            g.strokeStyle = hexA(c1, 0.42 * (1 - k * 0.35));
             g.lineWidth = 1;
             g.beginPath();
-            g.arc(target.x, target.y, 8 + 7 * k, 0, Math.PI * 2);
+            g.arc(target.x, target.y, 8 + 6 * k, 0, Math.PI * 2);
             g.stroke();
           }
         }
@@ -476,6 +666,20 @@
         g.beginPath();
         g.arc(it.x, it.y, 28 + 20 * k, 0, Math.PI * 2);
         g.fill();
+
+        // L3 命中瞬间的 1px 色散
+        if (it.level >= 3 && age < 0.14) {
+          const ka = 0.55 * (1 - age / 0.14);
+          g.lineWidth = 1;
+          g.strokeStyle = 'rgba(255,92,92,' + ka + ')';
+          g.beginPath();
+          g.arc(it.x - 1.4, it.y, 8 + 32 * k, 0, Math.PI * 2);
+          g.stroke();
+          g.strokeStyle = 'rgba(92,220,255,' + ka + ')';
+          g.beginPath();
+          g.arc(it.x + 1.4, it.y, 8 + 32 * k, 0, Math.PI * 2);
+          g.stroke();
+        }
 
         g.strokeStyle = hexA(c, 0.85 * (1 - k));
         g.lineWidth = it.level >= 3 ? 2.2 : 1.5;

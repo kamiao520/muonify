@@ -86,6 +86,9 @@ function wav() {
     }
     const hits = FX.hits;
     const spawned = FX.spawned;
+    const sideSpawned = FX.sideSpawned;
+    const frames = FX.stats.frames;
+    const degraded = FX.degraded;
 
     // 切回经典：循环必须停
     L.setStyle('classic');
@@ -102,14 +105,24 @@ function wav() {
     await wait(250);
     const rafAfterClose = !!FX._raf;
 
-    // reduceMotion：仍然计数命中，但不画动态粒子
+    // reduceMotion：仍然计数命中，但只保留亮度脉冲，不写宽度
     MU.state.reduceMotion = true;
     L.openStage();
     L.setStyle('cascade');
     await wait(350);
     inject();
     FX.hits = 0;
-    await wait(900);
+    let reduceHit = 0;
+    let reduceGlow = 0;
+    for (let i = 0; i < 24; i++) {
+      await wait(50);
+      const line = document.querySelector('.lyr-line[data-state="current"]');
+      if (!line) continue;
+      const h = parseFloat(line.style.getPropertyValue('--cascade-hit')) || 0;
+      const g = parseFloat(line.style.getPropertyValue('--cascade-glow')) || 0;
+      if (h > reduceHit) reduceHit = h;
+      if (g > reduceGlow) reduceGlow = g;
+    }
     const reduceHits = FX.hits;
     const reduceFlag = FX._reduce;
     MU.state.reduceMotion = false;
@@ -126,12 +139,17 @@ function wav() {
     return {
       hits,
       spawned,
+      sideSpawned,
+      frames,
+      degraded,
       maxHit,
       rafAfterClassic,
       rafAfterCascade,
       rafAfterClose,
       reduceHits,
       reduceFlag,
+      reduceHit,
+      reduceGlow,
       afterSeek,
       canvas: !!document.querySelector('#lyr-fx canvas')
     };
@@ -146,8 +164,10 @@ function wav() {
 
   const pass =
     r && r.canvas && r.spawned >= 2 && r.hits >= 2 && r.maxHit > 0 &&
+    r.sideSpawned > 0 && r.frames > 10 && !r.degraded &&
     !r.rafAfterClassic && r.rafAfterCascade && !r.rafAfterClose &&
-    r.reduceFlag && r.reduceHits > 0 && r.afterSeek <= 2;
+    r.reduceFlag && r.reduceHits > 0 && r.reduceHit === 0 && r.reduceGlow > 0 &&
+    r.afterSeek <= 2;
   out(pass ? 'PASS' : 'FAIL');
   process.exit(pass ? 0 : 1);
 })().catch((e) => {

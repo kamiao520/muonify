@@ -812,15 +812,22 @@ html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line__main {
   left: 64px;
   top: 5px;
   bottom: 5px;
-  /* 命中时由 lyrics-fx.js 写 --cascade-hit（0–1），竖条被“砸”宽一下 */
-  width: calc(3px + var(--cascade-hit, 0) * 3px);
+  /* 命中时由 lyrics-fx.js 写 --cascade-hit（0–1）：宽度 ×2.2，再弹回 3px；
+     reduceMotion 下只写 --cascade-glow，保留亮度脉冲不动宽度 */
+  width: calc(3px + var(--cascade-hit, 0) * 3.6px);
   border-radius: 3px;
-  background: var(--accent);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 70%, transparent);
-  filter: brightness(calc(1 + var(--cascade-hit, 0) * 0.8));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, #fff 26%, var(--accent)),
+    var(--accent) 62%
+  );
+  box-shadow: 0 0 calc(12px + var(--cascade-glow, 0) * 14px)
+    color-mix(in srgb, var(--accent) 70%, transparent);
+  filter: brightness(calc(1 + var(--cascade-glow, 0) * 0.8));
   transition:
-    width 120ms var(--ease-out),
-    filter 120ms var(--ease-out);
+    width 110ms var(--ease-out),
+    filter 110ms var(--ease-out),
+    box-shadow 110ms var(--ease-out);
   animation: cascade-pulse 1.9s ease-in-out infinite;
 }
 .lyr__stage[data-style="cascade"] .lyr-line[data-state="current"] .lyr-line__main {
