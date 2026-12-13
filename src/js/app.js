@@ -420,6 +420,7 @@
     else if (app.view === 'library') MU.views.renderLibrary(stage, app.query);
     else if (app.view === 'liked') MU.views.renderLiked(stage);
     else if (app.view === 'recent') MU.views.renderRecent(stage);
+    else if (app.view === 'stats') MU.statsView.render(stage);
     else if (app.view === 'playlists') MU.views.renderPlaylists(stage);
     else if (app.view === 'online') MU.views.renderSourcePlaylists(stage);
     else if (app.view === 'onlineList' && app.onlineList) MU.views.renderSourcePlaylist(stage, app.onlineList);
