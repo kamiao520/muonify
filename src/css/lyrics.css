@@ -1240,6 +1240,62 @@ body.is-playing .lyr__cover {
   to { transform: scale(1.035) rotate(0.6deg); }
 }
 
+/* ---------- 经典：照 Segue 的做法做 3D 倾斜 ----------
+   分层（做法参考 segue-app/segue）：
+   1) 面板层：整块右侧面板（封面 + 标题 + 控件 + 进度）rotateY -7.45°，
+      歌词板 rotateY +5°，都绕左缘，透视 909px（Segue 的 depth 0.0011）。
+      **只有 rotateY、没有 rotateZ** —— Segue 里画面没有任何左右倾斜，
+      面板是立着朝中间转：内缘靠近观众、外缘往后退。
+      整块面板一起转，所以封面到最下面的进度条都在同一块板子上。
+   2) 转鼓层：每一行按「离当前句多远」绕 X 轴转 -3.4°/行，
+      最多 ±6 行，透视 520px（Segue 的 _Wheel，depth 0.0016）——
+      当前句在鼓面上，上面和下面的句子朝两侧卷走，越远卷得越多。
+   距离由 lyrics-view.js 写进 --lyr-d（整数，正数 = 在当前句下面）。
+   注意：旋转必须落在 .lyr__stage 上，不能落在 .lyr__scroller——
+   后者每帧被写入内联 transform: translateY()，会被直接覆盖掉。 */
+.lyr__body {
+  --lyr-panel-y: 7.45deg;
+  --lyr-line-y: 5deg;
+  --lyr-drum: -3.4deg;
+  --lyr-line-persp: 520px;
+  --lyr-panel-persp: 909px;
+}
+
+/* 整块右侧面板（封面 + 标题 + 控件 + 进度）当一块板子转。
+   只有 rotateY，没有 rotateZ：Segue 里没有任何整体左右倾斜，
+   面板是「立着、朝中间转」——内缘靠近观众所以显得更高，
+   所以绕左缘转、右缘（靠中间）向前抬，和 Segue 的 centerLeft 一致。 */
+.lyr__side {
+  transform: perspective(var(--lyr-panel-persp))
+             rotateY(calc(var(--lyr-panel-y) * -1));
+  transform-origin: 0% 50%;
+  transition: transform var(--dur-4) var(--ease-spring);
+}
+
+.lyr__stage[data-style="classic"] {
+  /* 歌词板同方向，但绕左缘转：长句右端往远处收，
+     不会把左边那行字推出窗口（绕右缘转就会）。 */
+  transform: perspective(var(--lyr-panel-persp))
+             rotateY(var(--lyr-line-y));
+  transform-origin: 0% 50%;
+  transition: transform var(--dur-4) var(--ease-soft);
+}
+
+.lyr__stage[data-style="classic"] .lyr-line {
+  transform: perspective(var(--lyr-line-persp))
+             rotateX(calc(var(--lyr-d, 0) * var(--lyr-drum)));
+  transform-origin: 50% 50%;
+}
+
+/* 动效敏感的人：保留倾斜（静态构图），只是不再有进出过渡 */
+@media (prefers-reduced-motion: reduce) {
+  .lyr__side,
+  .lyr__stage[data-style="classic"],
+  .lyr__stage[data-style="classic"] .lyr-line {
+    transition: none;
+  }
+}
+
 .lyr__meta {
   text-align: center;
   width: 100%;
@@ -1512,5 +1568,312 @@ html[data-theme="light"] .lyr__bgpick-item:hover {
   .lyr-line[data-state="current"] .lyr-w,
   .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"]::after {
     animation: none !important;
+  }
+}
+
+/* ============================================================
+   经典歌词视觉特效（P1 氛围 / P2 景深 / P3 光晕与逐字）
+   ------------------------------------------------------------
+   只作用于 data-style="classic"，其他版式不受影响。
+   方案与参数：C:\galageimu\muonify-classic-lyrics-fx-plan\
+   ============================================================ */
+
+/* ---------- P1：斜向氛围层 ----------
+   全部画在 .lyr__veil 的伪元素上，不改 DOM：
+   - ::before 是一条 115° 宽光带，颜色来自封面取色（--accent / --accent-2），
+     沿斜轴 32s 极慢漂移，只用 transform；
+   - ::after 叠两团 rotate(-15deg) 的拉长椭圆柔光 + 中心留亮的暗角 +
+     5% 内联 SVG 颗粒（静态）。
+   自定义图片/视频歌词背景时整层让位（:not(.has-media)），避免两层动态背景打架。 */
+#lyr[data-style="classic"] {
+  --lyr-grain: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E");
+}
+
+/* 底子：比通用遮罩透一点，让封面主色真的能透出来 */
+#lyr[data-style="classic"]:not(.has-media) .lyr__veil {
+  background:
+    radial-gradient(90% 70% at 20% 20%, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 62%),
+    radial-gradient(80% 70% at 88% 82%, color-mix(in srgb, var(--accent-2) 24%, transparent) 0%, transparent 60%),
+    linear-gradient(180deg, rgba(6, 6, 10, 0.34) 0%, rgba(6, 6, 10, 0.64) 100%);
+}
+html[data-theme="light"] #lyr[data-style="classic"]:not(.has-media) .lyr__veil {
+  background:
+    radial-gradient(90% 70% at 20% 20%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 62%),
+    radial-gradient(80% 70% at 88% 82%, color-mix(in srgb, var(--accent-2) 14%, transparent) 0%, transparent 60%),
+    linear-gradient(180deg, rgba(250, 250, 253, 0.62) 0%, rgba(246, 247, 251, 0.84) 100%);
+}
+
+#lyr[data-style="classic"]:not(.has-media) .lyr__veil::before,
+#lyr[data-style="classic"]:not(.has-media) .lyr__veil::after {
+  content: "";
+  position: absolute;
+  inset: -18%;
+  pointer-events: none;
+}
+
+/* 光带：从封面侧斜着扫向歌词侧，48px 模糊把边缘完全化开，不做硬斜纹 */
+#lyr[data-style="classic"]:not(.has-media) .lyr__veil::before {
+  background: linear-gradient(
+    115deg,
+    transparent 10%,
+    color-mix(in srgb, var(--accent) 24%, transparent) 36%,
+    color-mix(in srgb, var(--accent-2) 18%, transparent) 58%,
+    transparent 86%
+  );
+  filter: blur(48px);
+  transform: rotate(-4deg) scale(1.2);
+  animation: lyr-classic-drift 32s ease-in-out infinite alternate;
+}
+@keyframes lyr-classic-drift {
+  from { transform: translate3d(-2%, 1%, 0) rotate(-4deg) scale(1.2); }
+  to   { transform: translate3d(2%, -1%, 0) rotate(-4deg) scale(1.24); }
+}
+
+/* 椭圆柔光 + 暗角 + 颗粒。旋转只影响椭圆方向；暗角是圆形渐变，转不转一样 */
+#lyr[data-style="classic"]:not(.has-media) .lyr__veil::after {
+  background-image:
+    radial-gradient(58% 32% at 24% 34%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%),
+    radial-gradient(52% 28% at 76% 66%, color-mix(in srgb, var(--accent-2) 20%, transparent), transparent 72%),
+    radial-gradient(76% 76% at 50% 45%, transparent 42%, rgba(0, 0, 0, 0.26) 100%),
+    var(--lyr-grain);
+  background-repeat: no-repeat, no-repeat, no-repeat, repeat;
+  background-size: auto, auto, auto, 180px 180px;
+  transform: rotate(-15deg) scale(1.12);
+  opacity: 0.9;
+}
+html[data-theme="light"] #lyr[data-style="classic"]:not(.has-media) .lyr__veil::after {
+  background-image:
+    radial-gradient(58% 32% at 24% 34%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 70%),
+    radial-gradient(52% 28% at 76% 66%, color-mix(in srgb, var(--accent-2) 16%, transparent), transparent 72%),
+    radial-gradient(76% 76% at 50% 45%, transparent 46%, rgba(18, 21, 31, 0.1) 100%),
+    var(--lyr-grain);
+  opacity: 0.7;
+}
+
+/* ---------- P2：非当前句景深 ----------
+   .lyr-line 自带 filter 过渡，切句时会跟着化开；虚化只加在非当前行。
+   blur 放在有 3D 旋转的行上仍然生效：先栅格化再合成，转鼓不受影响。 */
+.lyr__stage[data-style="classic"] .lyr-line[data-state="past"],
+.lyr__stage[data-style="classic"] .lyr-line[data-state="future"] {
+  filter: blur(0.45px) contrast(0.96);
+}
+
+/* ---------- P3：当前句光晕与逐字 ---------- */
+/* 近处细白光 + 远处封面色光，替代原来单层硬光晕 */
+.lyr__stage[data-style="classic"] .lyr-line[data-state="current"] .lyr-line__main {
+  text-shadow:
+    0 0 8px color-mix(in srgb, #fff 18%, transparent),
+    0 0 42px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+html[data-theme="light"] .lyr__stage[data-style="classic"] .lyr-line[data-state="current"] .lyr-line__main {
+  text-shadow:
+    0 0 12px rgba(255, 255, 255, 0.75),
+    0 0 40px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* 当前句背后一层极淡的封面色径向光，把「在前面」的感觉补足 */
+.lyr__stage[data-style="classic"] .lyr-line[data-state="current"]::after {
+  content: "";
+  position: absolute;
+  inset: -20% -14%;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(58% 100% at 18% 50%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 70%);
+  filter: blur(18px);
+}
+
+/* 词级填充：保留 --p 时序，只把原来的硬切改成 ±3.5% 的柔化过渡 */
+.lyr__stage[data-style="classic"] .lyr-w {
+  background-image: linear-gradient(
+    92deg,
+    var(--fill-color, #fff) 0%,
+    var(--fill-color, #fff) calc(var(--p, 0) * 100% - 3.5%),
+    var(--base-color, rgba(255, 255, 255, 0.26)) calc(var(--p, 0) * 100% + 3.5%),
+    var(--base-color, rgba(255, 255, 255, 0.26)) 100%
+  );
+}
+
+/* 降低扫光与发光强度，避免当前字过曝 */
+.lyr__stage[data-style="classic"] .lyr-w.is-singing {
+  filter: drop-shadow(0 0 14px color-mix(in srgb, var(--accent) 46%, transparent));
+}
+.lyr__stage[data-style="classic"] .lyr-w.is-singing::after {
+  opacity: calc(var(--p, 0) * 0.34);
+}
+
+/* 动效敏感：保留静态氛围与柔化填充，去掉漂移、颗粒、虚化与背光 */
+@media (prefers-reduced-motion: reduce) {
+  #lyr[data-style="classic"] {
+    --lyr-grain: none;
+  }
+  #lyr[data-style="classic"]:not(.has-media) .lyr__veil::before {
+    animation: none;
+  }
+  .lyr__stage[data-style="classic"] .lyr-line[data-state="past"],
+  .lyr__stage[data-style="classic"] .lyr-line[data-state="future"] {
+    filter: none;
+  }
+  .lyr__stage[data-style="classic"] .lyr-line[data-state="current"]::after {
+    display: none;
+  }
+}
+
+/* ============================================================
+   影院 / 提词 / 瀑布 / 词云：以当前句为焦平面的 3D 深度
+   ------------------------------------------------------------
+   主体只动 .lyr-line__main：滚动、遮罩、提词器宽度测量仍由
+   stage / scroller / line 负责，避免把滚动位置和 fitTeleLine 算错。
+   影院和词云再额外给舞台一层很轻的平面倾斜；瀑布不加，因为它
+   的打击轨道用 getBoundingClientRect 定位，舞台旋转会让坐标二次变换。
+   --lyr-d 由 lyrics-view.js 写入（当前句 0，上下 ±6），负责转角；
+   --lyr-ad 是它的绝对值，负责近大远小的缩放。
+   只做 rotateX / translateZ / 轻微 rotateY / scale，没有 rotateZ。
+   ============================================================ */
+
+/* 各版式强度：想更立体加大 --l3d-x / --l3d-z，想更稳就收 */
+.lyr__stage[data-style="cinema"] {
+  --l3d-persp: 900px;
+  --l3d-x: -2.6deg;
+  --l3d-z: -14px;
+  --l3d-scale: 0.04;
+  --l3d-min: 0.82;
+}
+.lyr__stage[data-style="tele"] {
+  --l3d-persp: 700px;
+  --l3d-x: -7deg;
+  --l3d-z: -80px;
+  --l3d-scale: 0.1;
+  --l3d-min: 0.86;
+}
+.lyr__stage[data-style="cascade"] {
+  --l3d-persp: 1100px;
+  --l3d-x: -1.8deg;
+  --l3d-z: -8px;
+  --l3d-yaw: 4.5deg;
+  --l3d-scale: 0.045;
+  --l3d-min: 0.8;
+}
+.lyr__stage[data-style="cloud"] {
+  --l3d-persp: 900px;
+  --l3d-x: -2.4deg;
+  --l3d-z: -12px;
+  --l3d-yaw: 0deg;
+  --l3d-scale: 0.06;
+  --l3d-min: 0.7;
+}
+
+/* 影院 / 词云：给整块歌词一个很轻的舞台平面，文字内部的转鼓负责前后景深。
+   瀑布不加舞台倾斜：粒子轨道用 getBoundingClientRect 定位，stage 旋转会让
+   坐标二次变换；它的 3D 只在文字层完成。节奏画面也不倾斜，避免画布跟着转。 */
+#lyr:not(.is-rhythm) .lyr__stage[data-style="cinema"] {
+  transform: perspective(1600px) rotateX(6deg);
+  transform-origin: 50% 45%;
+}
+#lyr:not(.is-rhythm) .lyr__stage[data-style="cloud"] {
+  transform: perspective(1600px) rotateX(7deg) rotateY(4deg);
+  transform-origin: 50% 50%;
+}
+
+/* 影院：字幕以当前句为焦平面，前后行卷向远处；底部光轨留在平面里 */
+.lyr__stage[data-style="cinema"] .lyr-line__main {
+  transform: perspective(var(--l3d-persp))
+             translateZ(calc(var(--lyr-ad, 0) * var(--l3d-z)))
+             rotateX(calc(var(--lyr-d, 0) * var(--l3d-x)))
+             scale(max(var(--l3d-min), calc(1 - var(--lyr-ad, 0) * var(--l3d-scale))));
+  transform-origin: 50% 50%;
+  transition:
+    font-size var(--dur-4) var(--ease-spring),
+    color var(--dur-3) var(--ease-out),
+    opacity var(--dur-3),
+    transform var(--dur-3) var(--ease-out);
+}
+
+/* 提词：当前句贴在镜头前，下一句后退并微微仰起，像镜头对焦 */
+.lyr__stage[data-style="tele"] .lyr-line__main {
+  transform: perspective(var(--l3d-persp))
+             translateZ(calc(var(--lyr-ad, 0) * var(--l3d-z)))
+             rotateX(calc(var(--lyr-d, 0) * var(--l3d-x)))
+             scale(max(var(--l3d-min), calc(1 - var(--lyr-ad, 0) * var(--l3d-scale))));
+  transform-origin: 50% 50%;
+  transition:
+    font-size var(--dur-4) var(--ease-spring),
+    color var(--dur-3) var(--ease-out),
+    opacity var(--dur-3),
+    transform var(--dur-3) var(--ease-out);
+}
+
+/* 瀑布：时间码和竖条保持水平，只有歌词文字顺着行距往远处退 */
+.lyr__stage[data-style="cascade"] .lyr-line__main {
+  transform: perspective(var(--l3d-persp))
+             translateZ(calc(var(--lyr-ad, 0) * var(--l3d-z)))
+             rotateX(calc(var(--lyr-d, 0) * var(--l3d-x)))
+             rotateY(var(--l3d-yaw, 0deg))
+             scale(max(var(--l3d-min), calc(1 - var(--lyr-ad, 0) * var(--l3d-scale))));
+  transform-origin: 50% 50%;
+  transition:
+    font-size var(--dur-4) var(--ease-spring),
+    color var(--dur-3) var(--ease-out),
+    opacity var(--dur-3),
+    transform var(--dur-3) var(--ease-out);
+}
+/* 当前行不偏航，给整列一个稳定的视觉锚点 */
+.lyr__stage[data-style="cascade"] .lyr-line[data-state="current"] {
+  --l3d-yaw: 0deg;
+}
+
+/* 词云：行距负责前后景深，左右散点再给一点朝向中心的偏航 */
+.lyr__stage[data-style="cloud"] .lyr-line__main {
+  transform: perspective(var(--l3d-persp))
+             translateZ(calc(var(--lyr-ad, 0) * var(--l3d-z)))
+             rotateX(calc(var(--lyr-d, 0) * var(--l3d-x)))
+             rotateY(var(--l3d-yaw, 0deg))
+             scale(max(var(--l3d-min), calc(1 - var(--lyr-ad, 0) * var(--l3d-scale))));
+  transform-origin: 50% 50%;
+}
+/* 当前句保留原来的 1.9 倍放大，同时回到正焦平面 */
+.lyr__stage[data-style="cloud"] .lyr-line[data-state="current"] .lyr-line__main {
+  transform: perspective(var(--l3d-persp))
+             translateZ(0)
+             rotateX(0)
+             rotateY(0)
+             scale(1.9);
+}
+/* 八行一循环的偏航方向，和下面的散点位置同向 */
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 1) {
+  --l3d-yaw: -3.6deg;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 2) {
+  --l3d-yaw: 3deg;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 3) {
+  --l3d-yaw: -2.2deg;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 4) {
+  --l3d-yaw: 4deg;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 5) {
+  --l3d-yaw: -3deg;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 6) {
+  --l3d-yaw: 1.8deg;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 7) {
+  --l3d-yaw: -4deg;
+}
+.lyr__stage[data-style="cloud"] .lyr-line:nth-child(8n + 8) {
+  --l3d-yaw: 2.6deg;
+}
+/* 放在散点规则之后：同特异度，后写的赢 */
+.lyr__stage[data-style="cloud"] .lyr-line[data-state="current"] {
+  --l3d-yaw: 0deg;
+}
+
+/* 动效敏感：保留静态 3D，只去掉过渡 */
+@media (prefers-reduced-motion: reduce) {
+  .lyr__stage[data-style="cinema"] .lyr-line__main,
+  .lyr__stage[data-style="tele"] .lyr-line__main,
+  .lyr__stage[data-style="cascade"] .lyr-line__main,
+  .lyr__stage[data-style="cloud"] .lyr-line__main {
+    transition: none;
   }
 }

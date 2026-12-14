@@ -159,6 +159,8 @@
       if (MU.lyricsView && MU.lyricsView.open) {
         MU.lyricsView.setBgVideo(!!(live && MU.player && MU.player.playing));
       }
+      // 全局背景视频同理：最小化/隐藏时暂停，回前台再放
+      syncAppBg();
       if (!live && MU.tags && MU.tags.dropCoverCache) {
         /* 只放掉当前 DOM 不再引用的封面：正在显示的 blob <img> 一旦 revoke 就裂图。
            历史上浏览过的列表留下的缓存条目大多已经不在 DOM 里，可以安全释放。 */
@@ -330,6 +332,9 @@
       if (q) MU.island.closeSearch();
     });
     MU.bus.on('ui:openLyrics', () => MU.lyricsView.openStage());
+    // 歌词页打开/关闭时，全局背景视频跟着暂停/恢复，避免两层视频一起解码
+    MU.bus.on('ui:lyricsOpened', () => syncAppBg());
+    MU.bus.on('ui:lyricsClosed', () => syncAppBg());
   }
 
   /* 详情页才需要「返回来处」：从首页点进榜单向回走，回到的是首页，不是在线歌单。 */
@@ -470,6 +475,7 @@
   function render(keepScroll) {
     const stage = $('#stage');
     if (!stage) return;
+    document.body.dataset.view = app.view;
     const scrollTop = keepScroll ? stage.scrollTop : 0;
 
     if (app.view === 'home') MU.views.renderHome(stage);
@@ -490,29 +496,32 @@
     // 新页面已经替换掉旧内容，这里把刚摘下来的表格从同步表里清掉
     if (MU.views.pruneTables) MU.views.pruneTables();
     MU.views.syncCurrentRows();
-    syncHomeBg();
+    syncAppBg();
   }
 
-  /* ==================== 首页背景 ==================== */
-  function syncHomeBg() {
+  /* ==================== 全局应用背景 ====================
+     以前只给首页用；现在选中的图片/视频在首页、歌单、专辑、统计等
+     所有主页面都生效。歌词页有自己的背景设置，打开时先把这层暂停。 */
+  function syncAppBg() {
     const host = $('#stage-bg');
     if (!host) return;
     const cfg = MU.state.homeBg || { mode: 'cover', path: null };
     const path = MU.BgLayer.pathOf(cfg);
-    const show = app.view === 'home' && !!path;
-    document.body.classList.toggle('has-home-bg', show);
+    const show = !!path;
+    const live = !document.body.classList.contains('lyr-open') && !document.body.classList.contains('is-background');
+    document.body.classList.toggle('has-app-bg', show);
     if (!path) {
       MU.BgLayer.play(host, false);
       return;
     }
     MU.BgLayer.apply(host, cfg);
-    MU.BgLayer.play(host, show);
+    MU.BgLayer.play(host, show && live);
   }
 
-  function setHomeBg(cfg) {
+  function setAppBg(cfg) {
     MU.state.homeBg = Object.assign({ mode: 'cover', path: null }, cfg || {});
     MU.store.set('homeBg', MU.state.homeBg, true);
-    syncHomeBg();
+    syncAppBg();
   }
 
   /** 侧栏底部的音源账号卡：未登录时也留一张，点进去就是登录面板 */
@@ -1046,7 +1055,7 @@
       })
     );
 
-    /* ---------------- 歌词页 / 首页 背景 ---------------- */
+    /* ---------------- 歌词页 / 全局背景 ---------------- */
     body.appendChild(U.el('div', { class: 'set-sec__title', text: '歌词页' }));
 
     const rhythmRow = U.el('div', { class: 'modal__row' });
@@ -1064,9 +1073,15 @@
       bgPickerRow('背景', null, () => MU.state.lyricBg, (c) => MU.lyricsView.setBg(c))
     );
 
-    body.appendChild(U.el('div', { class: 'set-sec__title', text: '首页' }));
+    body.appendChild(U.el('div', { class: 'set-sec__title', text: '全局背景' }));
     body.appendChild(
-      bgPickerRow('背景', null, () => MU.state.homeBg, (c) => setHomeBg(c))
+      bgPickerRow('背景', null, () => MU.state.homeBg, (c) => setAppBg(c))
+    );
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: '图片/视频背景会应用到首页、歌单、专辑、统计等所有主页面；歌词页在上面的「歌词页」里单独设置。',
+      })
     );
     body.appendChild(
       U.el('div', {

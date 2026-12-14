@@ -412,6 +412,7 @@
       this.open = true;
       this.root.classList.add('is-open');
       document.body.classList.add('lyr-open');
+      MU.bus.emit('ui:lyricsOpened');
       // 打开时先把上下两条悬浮控件亮一会儿，让人知道入口在哪，随后自己收起来
       this._ptrY = null;
       if (this._showTop) this._showTop();
@@ -436,6 +437,7 @@
       this.root.classList.remove('is-chrome');
       this.root.classList.remove('is-hover-foot');
       document.body.classList.remove('lyr-open');
+      MU.bus.emit('ui:lyricsClosed');
       // 收起后别让视频还在后台解码
       this.setBgVideo(false);
       if (MU.lyricsFx) MU.lyricsFx.onClose();
@@ -692,6 +694,15 @@
         else if (i < visual) state = 'past';
         else state = 'future';
         row.dataset.state = state;
+        // 经典版式的「转鼓」：离当前句越远，绕 X 轴转得越多（参考 Segue 的 _Wheel）。
+        // 同时写有符号距离和绝对距离：角度用 --lyr-d，近大远小的缩放用 --lyr-ad。
+        // 所有 transform 仍在 CSS 里算，JS 不碰。
+        const dist = Math.max(-6, Math.min(6, i - visual));
+        if (row._lyrDist !== dist) {
+          row._lyrDist = dist;
+          row.style.setProperty('--lyr-d', String(dist));
+          row.style.setProperty('--lyr-ad', String(Math.abs(dist)));
+        }
         // 「提词」版式只留当前句和下一句，靠这个标记找到下一句
         row.classList.toggle('is-next', i === visual + 1);
       });

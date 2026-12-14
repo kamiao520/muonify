@@ -429,7 +429,7 @@
     return hero;
   }
 
-  function cardGrid(items, onOpen, labelFn, subFn) {
+  function cardGrid(items, onOpen, labelFn, subFn, reasonFn) {
     const shelf = U.el('div', { class: 'shelf' });
     for (const item of items) {
       const card = U.el('button', { class: 'card' });
@@ -442,6 +442,8 @@
       const s = U.el('div', { class: 'card__sub truncate', text: subFn(item) });
       card.appendChild(t);
       card.appendChild(s);
+      const why = reasonFn ? String(reasonFn(item) || '') : '';
+      if (why) card.appendChild(U.el('div', { class: 'card__reason truncate', text: why }));
       card.addEventListener('click', () => onOpen(item, card));
       shelf.appendChild(card);
     }
@@ -516,8 +518,8 @@
   }
 
   /* 卡片网格版：list 交给 cardGrid 渲染，再套折叠 */
-  function collapsibleGrid(list, onOpen, labelFn, subFn, unit) {
-    const grid = cardGrid(list, onOpen, labelFn, subFn);
+  function collapsibleGrid(list, onOpen, labelFn, subFn, unit, reasonFn) {
+    const grid = cardGrid(list, onOpen, labelFn, subFn, reasonFn);
     const f = foldable(grid, list.length, unit);
     return { grid, btn: f.btn, sync: f.sync };
   }
@@ -563,9 +565,14 @@
     const rankHolder = U.el('div');
     const recHolder = U.el('div');
     const hotHolder = U.el('div', { class: 'hotwords' });
+    const pickHolder = U.el('div');
 
     const dailySec = section('每日推荐', '', null, dailyHolder);
     dailySec.querySelector('.section__title').appendChild(U.el('span', { class: 'section__hint', text: '每天更新' }));
+    // 精选：标题和内容都由当前音源决定（酷狗/网易/QQ/汽水各不相同），
+    // 数据回来前先藏着，避免先闪一个空区块。
+    const pickSec = section('精选', '', null, pickHolder);
+    pickSec.hidden = true;
     const rankSec = section('排行榜', '', null, rankHolder);
     const recSec = section('推荐歌单', '', null, recHolder);
     const hotSec = section('热搜', '', null, hotHolder);
@@ -576,6 +583,7 @@
         if (!dailySec.isConnected) return;
         if (!r || r.ok === false) {
           dailySec.remove();
+          pickSec.remove();
           rankSec.remove();
           recSec.remove();
           hotSec.remove();
@@ -592,6 +600,57 @@
             if (dg.grid.isConnected) dg.sync();
           });
         } else dailySec.remove();
+
+        if (r.picks && Array.isArray(r.picks.items) && r.picks.items.length) {
+          const pk = r.picks;
+          const title = pickSec.querySelector('.section__title');
+          title.textContent = pk.title || '精选';
+          if (pk.hint) title.appendChild(U.el('span', { class: 'section__hint', text: pk.hint }));
+
+          if (pk.kind === 'playlists') {
+            const pg = collapsibleGrid(
+              pk.items,
+              (p, card) => {
+                MU.hero.begin(card);
+                MU.bus.emit('ui:navigate', {
+                  view: 'onlineList',
+                  params: {
+                    sourceId: r.sourceId,
+                    listId: p.id,
+                    name: p.name,
+                    count: Number(p.count) || 0,
+                    sourceName: r.sourceName,
+                    cover: p.cover,
+                  },
+                });
+              },
+              (p) => p.name,
+              (p) => p.intro || '精选歌单',
+              '个'
+            );
+            pickHolder.replaceChildren(pg.grid);
+            pickSec._tools.appendChild(pg.btn);
+            requestAnimationFrame(() => {
+              if (pg.grid.isConnected) pg.sync();
+            });
+          } else {
+            const list = pk.items;
+            const pg = collapsibleGrid(
+              list,
+              (t) => MU.sources.play(t, list),
+              (t) => t.title || t.name,
+              (t) => t.artist || '未知歌手',
+              '首',
+              (t) => t.reason || ''
+            );
+            pickHolder.replaceChildren(pg.grid);
+            pickSec._tools.appendChild(pg.btn);
+            requestAnimationFrame(() => {
+              if (pg.grid.isConnected) pg.sync();
+            });
+          }
+          pickSec.hidden = false;
+        } else pickSec.remove();
 
         if (r.ranks && r.ranks.length) {
           // 榜单当虚拟歌单：宿主按 rank:<id> 取曲目，详情页直接复用。
@@ -676,7 +735,7 @@
         hotSec.remove();
       });
 
-    return { daily: dailySec, ranks: rankSec, recommends: recSec, hot: hotSec };
+    return { daily: dailySec, picks: pickSec, ranks: rankSec, recommends: recSec, hot: hotSec };
   }
 
   function renderHome(root) {
@@ -721,6 +780,8 @@
     const online = !!(MU.sources && MU.sources.available());
     const disc = online ? discoveryShelf() : null;
     if (disc) view.appendChild(disc.daily);
+    // 精选紧跟每日推荐：标题/内容都由音源决定，没数据时这块自己隐藏
+    if (disc) view.appendChild(disc.picks);
 
     if (recent.length) {
       const cg = collapsibleGrid(

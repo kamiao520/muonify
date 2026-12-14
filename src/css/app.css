@@ -804,6 +804,17 @@ html[data-theme="light"] .tb-btn:hover {
   color: var(--tx-3);
   margin-top: 3px;
 }
+/* 精选卡片的推荐语（酷狗的 rank_label / ips_tags）；没有 reason 就不渲染这一行 */
+.card__reason {
+  max-width: 100%;
+  font-size: 11px;
+  line-height: 1.4;
+  margin-top: 2px;
+  color: color-mix(in srgb, var(--accent) 55%, #f0c46a);
+}
+html[data-theme="light"] .card__reason {
+  color: color-mix(in srgb, var(--accent) 70%, #8a5a12);
+}
 
 /* ---------- song table ---------- */
 .table {
@@ -2325,7 +2336,7 @@ html[data-theme="light"] .online-row__tag {
 }
 
 /* ============================================================
-   首页背景（自定义图片/视频、壁纸引擎视频壁纸）
+   全局应用背景（自定义图片/视频、壁纸引擎视频壁纸）
    背景层放在 .shell 里、绝对定位到 stage 的范围：
    stage 自己会滚动，图层必须是「固定」的，所以不能塞进 stage 内部。
    ============================================================ */
@@ -2342,10 +2353,10 @@ html[data-theme="light"] .online-row__tag {
   z-index: 0;
   pointer-events: none;
 }
-body.has-home-bg .stage-bg {
+body.has-app-bg .stage-bg {
   display: block;
 }
-body.has-home-bg .stage {
+body.has-app-bg .stage {
   z-index: 1;
 }
 .stage-bg .bg-el {
@@ -2365,6 +2376,13 @@ body.has-home-bg .stage {
 }
 html[data-theme="light"] .stage-bg::after {
   background: linear-gradient(180deg, rgba(246, 247, 251, 0.3) 0%, rgba(246, 247, 251, 0.56) 100%);
+}
+/* 非首页的列表/表格更密，背景再压暗一档，保证歌名和专辑列可读 */
+body[data-view]:not([data-view="home"]) .stage-bg::after {
+  background: linear-gradient(180deg, rgba(6, 6, 10, 0.4) 0%, rgba(6, 6, 10, 0.66) 100%);
+}
+html[data-theme="light"] body[data-view]:not([data-view="home"]) .stage-bg::after {
+  background: linear-gradient(180deg, rgba(246, 247, 251, 0.44) 0%, rgba(246, 247, 251, 0.68) 100%);
 }
 
 /* ---------- 设置里的三选一分段 ---------- */

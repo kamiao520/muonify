@@ -19,8 +19,15 @@
      就会先闪占位、再整页跳一下。这里短期缓存，返回时首帧直接是完整内容；
      过期后先用旧内容顶上，再在后台悄悄刷新。 */
   const CACHE_TTL = 5 * 60 * 1000;
-  const discoveryCache = new Map(); // sourceId -> { at, data, pending }
+  const discoveryCache = new Map(); // sourceId -> { at, day, data, pending }
   const playlistsCache = new Map();
+
+  /* 本地日期：跨过 0 点后强制重取一次在线发现，避免应用一直开着还显示昨天的
+     每日推荐/热歌精选。平台接口自己按天轮换，这里只负责让缓存别跨天。 */
+  function localDayKey() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
 
   function available() {
     return !!(api && api.sources);
@@ -251,15 +258,17 @@
     const id = sourceId || activeId() || '';
 
     const now = Date.now();
+    const day = localDayKey();
     const rec = discoveryCache.get(id);
     if (rec) {
       if (rec.data) {
-        if (now - rec.at > CACHE_TTL && !rec.pending) {
+        if ((now - rec.at > CACHE_TTL || rec.day !== day) && !rec.pending) {
           rec.pending = fetchDiscovery(id)
             .then((r) => {
               if (r && r.ok) {
                 rec.data = r;
                 rec.at = Date.now();
+                rec.day = day;
               }
               return r;
             })
@@ -273,13 +282,14 @@
       if (rec.pending) return rec.pending;
     }
 
-    const entry = rec || { at: 0, data: null, pending: null };
+    const entry = rec || { at: 0, day, data: null, pending: null };
     discoveryCache.set(id, entry);
     entry.pending = fetchDiscovery(id)
       .then((r) => {
         if (r && r.ok) {
           entry.data = r;
           entry.at = Date.now();
+          entry.day = day;
         }
         return r;
       })

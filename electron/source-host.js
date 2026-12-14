@@ -542,6 +542,8 @@ class SourceHost {
       album: String(s.album || s.albumName || '').trim(),
       duration: toSeconds(s.duration || s.interval),
       cover: typeof s.cover === 'string' ? s.cover : s.img || s.picUrl || '',
+      // 酷狗「热门好歌精选」/ 网易每日推荐会带一行推荐语，卡片第三行用
+      reason: String(s.reason || s.recommend_reason || '').trim(),
       raw: s,
     };
   }
@@ -773,7 +775,17 @@ class SourceHost {
       const daily = Array.isArray(res.daily)
         ? res.daily.map((s) => this.normalizeSong(s, src.id)).filter(Boolean)
         : [];
-      return Object.assign({ ok: true, sourceId: src.id, sourceName: src.name }, res, { daily });
+      // 热门精选和每日推荐一样是歌曲卡片，必须补 sourceId，点了才不会当本地文件；
+      // 如果哪天某家用歌单形态，kind=playlists 时原样透传。
+      let picks = null;
+      if (res.picks && Array.isArray(res.picks.items) && res.picks.items.length) {
+        const items =
+          res.picks.kind === 'playlists'
+            ? res.picks.items
+            : res.picks.items.map((s) => this.normalizeSong(s, src.id)).filter(Boolean);
+        if (items.length) picks = Object.assign({}, res.picks, { items });
+      }
+      return Object.assign({ ok: true, sourceId: src.id, sourceName: src.name }, res, { daily, picks });
     } catch (err) {
       return { ok: false, error: errText(err) };
     }

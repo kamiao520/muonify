@@ -1,7 +1,7 @@
 {
   "name": "muonify",
   "productName": "Muonify",
-  "version": "1.5.4",
+  "version": "1.5.9",
   "description": "Muonify — a liquid-glass music player for your local library, with word-by-word lyrics, dynamic island, and listen-together rooms.",
   "main": "electron/main.js",
   "author": "Muonify",
@@ -22,6 +22,10 @@
   "build": {
     "appId": "cc.melodify.muonify.desktop",
     "productName": "Muonify",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "directories": {
       "output": "release"
     },
@@ -51,14 +55,19 @@
       "createDesktopShortcut": true,
       "installerIcon": "build/icon.ico",
       "artifactName": "Muonify-Setup-${version}-${arch}.exe",
-      "shortcutName": "Muonify",
-      "useZip": true,
-      "differentialPackage": false
+      "shortcutName": "Muonify"
     },
     "extraResources": [
       {
         "from": "seed-sources",
-        "to": "sources-seed"
+        "to": "sources-seed",
+        "filter": [
+          "**/*",
+          "!**/*.ts",
+          "!**/*.cts",
+          "!**/*.md",
+          "!**/*.map"
+        ]
       }
     ]
   }
