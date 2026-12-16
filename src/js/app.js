@@ -208,9 +208,10 @@
       });
     }
 
-    $('#btn-theme').addEventListener('click', () => {
+    $('#btn-theme').addEventListener('click', (ev) => {
       const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-      MU.bus.emit('ui:theme', next);
+      const r = ev.currentTarget.getBoundingClientRect();
+      MU.bus.emit('ui:theme', next, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
     });
     $('#btn-party').addEventListener('click', () => navigate('party'));
   }
@@ -289,15 +290,46 @@
       if (app.view !== 'library') app.view = 'library';
       render(true);
     });
-    MU.bus.on('ui:theme', (t) => {
+    MU.bus.on('ui:theme', (t, origin) => {
+      if (document.documentElement.dataset.theme === t) return;
+      // 视频背景在快照里可能截到黑帧，直接走硬切
+      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const hasVideo = !!document.querySelector('#stage-bg video');
+      if (reduce || hasVideo || typeof document.startViewTransition !== 'function') {
+        applyTheme(t);
+        return;
+      }
+      /* 从点击位置向外圆形揭示：半径取到最远角，时长随距离增长。
+         大屏上不会「唰」一下太快，按钮旁边也不会拖沓。 */
+      const pt = origin && isFinite(origin.x) ? origin : { x: window.innerWidth / 2, y: 56 };
+      const r = Math.ceil(
+        Math.hypot(Math.max(pt.x, window.innerWidth - pt.x), Math.max(pt.y, window.innerHeight - pt.y))
+      );
+      const dur = Math.round(Math.min(680, Math.max(380, r * 0.55)));
+      const root = document.documentElement;
+      root.style.setProperty('--vt-x', pt.x + 'px');
+      root.style.setProperty('--vt-y', pt.y + 'px');
+      root.style.setProperty('--vt-r', r + 'px');
+      root.style.setProperty('--vt-dur', dur + 'ms');
+      const vt = document.startViewTransition(() => applyTheme(t));
+      if (vt && vt.finished && vt.finished.catch) vt.finished.catch(() => {});
+    });
+
+    function applyTheme(t) {
       document.documentElement.dataset.theme = t;
+      // 节奏画布的颜色是运行时算的，切主题后要重取一次
+      if (MU.rhythm && MU.rhythm.refreshTheme) MU.rhythm.refreshTheme();
       MU.store.set('theme', t, true);
       syncThemeButton();
       MU.island.notify(t === 'light' ? '已切换到浅色' : '已切换到深色', 'info');
-      // repaint palette for the new mode
-      const cur = MU.player.current;
-      if (cur) MU.theme.fromUrl(MU.tags.coverUrl(cur), cur.id + ':' + t);
-    });
+      // repaint palette for the new mode（同步重算，别在揭示结束后再跳一次色）
+      if (MU.theme && MU.theme.repaint) {
+        MU.theme.repaint();
+      } else {
+        const cur = MU.player.current;
+        if (cur) MU.theme.fromUrl(MU.tags.coverUrl(cur), cur.id + ':' + t);
+      }
+    }
     MU.bus.on('library:changed', () => {
       if (app.ready) render();
     });

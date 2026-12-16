@@ -67,13 +67,38 @@ html[data-theme="light"] .island {
 }
 html[data-theme="light"] .island[data-state="expanded"] {
   background: rgba(255, 255, 255, 0.92);
+  /* 展开态原来复用浅色小胶囊的阴影，整块浮不起来 */
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 24px 60px -20px rgba(20, 24, 50, 0.34),
+    0 0 0 0.5px rgba(10, 12, 20, 0.05);
 }
 
 .island[data-state="search"] {
-  width: min(560px, 62vw);
+  /* 搜索时给输入框足够长度：长歌名、拼音、专辑名都放得下；
+     窄窗再退回 78vw，别把两侧按钮顶掉 */
+  width: min(860px, 82vw);
   height: 48px;
   border-radius: 24px;
   cursor: text;
+  /* 聚焦时才亮一圈 accent：这是全站唯一「正在输入」的入口 */
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    0 18px 44px -16px rgba(0, 0, 0, 0.75),
+    0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent),
+    0 0 26px -8px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+html[data-theme="light"] .island[data-state="search"] {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 18px 44px -18px rgba(20, 24, 50, 0.3),
+    0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent),
+    0 0 22px -10px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+@media (max-width: 1180px) {
+  .island[data-state="search"] {
+    width: min(720px, 78vw);
+  }
 }
 
 .island[data-state="toast"] {
@@ -109,7 +134,7 @@ html[data-theme="light"] .island[data-state="expanded"] {
 .island__logo {
   display: grid;
   place-items: center;
-  color: color-mix(in srgb, var(--accent) 70%, white);
+  color: var(--accent-text);
   flex: none;
 }
 .island__logo .ic {
@@ -137,7 +162,7 @@ html[data-theme="light"] .island[data-state="expanded"] {
   display: block;
   width: 2.5px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--accent) 80%, white);
+  background: color-mix(in srgb, var(--accent) 80%, var(--accent-lift));
   height: 100%;
   transform-origin: bottom;
   animation: eq 0.9s var(--ease-liquid) infinite alternate;
@@ -232,6 +257,9 @@ body:not(.is-playing) .island__bars i {
   background: rgba(255, 255, 255, 0.11);
   color: var(--tx-1);
 }
+html[data-theme="light"] .island__btn:hover {
+  background: rgba(10, 12, 20, 0.07);
+}
 .island__btn:active {
   transform: scale(0.9);
 }
@@ -283,7 +311,7 @@ body:not(.is-playing) .island__btn .ic--pause { display: none; }
 .island__search input {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: 14px;
   color: var(--tx-1);
   background: transparent;
 }
@@ -298,6 +326,10 @@ body:not(.is-playing) .island__btn .ic--pause { display: none; }
   color: var(--tx-3);
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid rgba(255, 255, 255, 0.08);
+}
+html[data-theme="light"] .island__search kbd {
+  background: rgba(10, 12, 20, 0.06);
+  border-color: rgba(10, 12, 20, 0.08);
 }
 
 /* ---------- toast ---------- */
@@ -318,7 +350,7 @@ body:not(.is-playing) .island__btn .ic--pause { display: none; }
 .island__toast-icon {
   display: grid;
   place-items: center;
-  color: color-mix(in srgb, var(--accent) 72%, white);
+  color: var(--accent-text);
   flex: none;
 }
 .island__toast-icon .ic {
@@ -348,6 +380,6 @@ body:not(.is-playing) .island__btn .ic--pause { display: none; }
   height: 100%;
   width: 50%;
   border-radius: 99px;
-  background: color-mix(in srgb, var(--accent) 80%, white);
+  background: color-mix(in srgb, var(--accent) 80%, var(--accent-lift));
   transition: width 120ms linear;
 }

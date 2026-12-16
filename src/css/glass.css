@@ -145,7 +145,7 @@ html[data-theme="light"] .glass::after {
 
 .glass--thin {
   --glass-blur: 26px;
-  background: linear-gradient(168deg, var(--glass-1) 0%, rgba(255, 255, 255, 0.02) 100%);
+  background: linear-gradient(168deg, var(--glass-1) 0%, color-mix(in srgb, var(--accent-lift) 2%, transparent) 100%);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--shadow-sm);
 }
 
@@ -187,12 +187,21 @@ html[data-theme="light"] .glass::after {
   background: rgba(255, 255, 255, 0.08);
   color: var(--tx-1);
 }
+html[data-theme="light"] .icon-btn:hover {
+  background: rgba(10, 12, 20, 0.06);
+}
 .icon-btn:active {
   transform: scale(0.92);
 }
 .icon-btn.is-active {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+/* 浅色 hover 的权重更高：选中项 hover 时也要留住 accent 底，不能变灰 */
+html[data-theme="light"] .icon-btn.is-active,
+html[data-theme="light"] .icon-btn.is-active:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .btn {
@@ -223,7 +232,7 @@ html[data-theme="light"] .glass::after {
   box-shadow: 0 8px 24px -8px color-mix(in srgb, var(--accent) 70%, transparent);
 }
 .btn--primary:hover {
-  background: color-mix(in srgb, var(--accent) 88%, white);
+  background: color-mix(in srgb, var(--accent) 88%, var(--accent-lift));
 }
 
 .chip {

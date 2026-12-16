@@ -319,17 +319,24 @@
       MU.bus.emit('player:track', track);
       MU.bus.emit('player:duration', track.duration || 0);
 
+      // 从队列/上次会话恢复的远程曲目可能已经有 url 但没有歌词：
+      // 只补歌词，不重新挂 src，避免把正在播的歌从头开始
+      if (!needsResolve && track.isRemote && !track.lyricsRaw && !track.lyricFailed && MU.sources && MU.sources.fetchLyric) {
+        MU.sources.fetchLyric(track);
+      }
+
       // 远程曲目要先取流。随机/下一首直接跳过来时 url 还是空的，
       // 老代码会把空字符串塞给 audio.src，于是「点了没反应」。
       if (needsResolve) {
         this.pendingResolve = true;
-        MU.island.notify('正在取流…', 'download');
+        // 「正在取流…」由 resolve 自己弹：命中本地缓存时不会闪这一下
         MU.sources
           .resolve(track)
           .then(() => {
             if (token !== this._loadToken) return;
             this.pendingResolve = false;
             this.attachSource(track, autoplay);
+            this.warmNext();
           })
           .catch((err) => {
             if (token !== this._loadToken) return;
@@ -340,6 +347,25 @@
       }
 
       this.attachSource(track, autoplay);
+      this.warmNext();
+    }
+
+    /* 预取下一首的流地址（不下载音频、不弹提示）：
+       顺序/列表循环时下一首的 url 先准备好，切歌就不会卡在「取流中」，
+       声音的淡出淡入也才听得出来。随机模式不预取，避免打乱牌堆。 */
+    warmNext() {
+      clearTimeout(this._warmTimer);
+      if (!MU.sources || !MU.sources.resolve) return;
+      if (this.mode === 'shuffle' || this.mode === 'repeat-one') return;
+      if (!this.queue.length || this.index < 0) return;
+      this._warmTimer = setTimeout(() => {
+        let i = this.index + 1;
+        if (i >= this.queue.length) i = 0;
+        if (i === this.index) return;
+        const next = this.queue[i];
+        if (!next || !next.isRemote || next.url) return;
+        MU.sources.resolve(next, { silent: true }).catch(() => {});
+      }, 1600);
     }
 
     attachSource(track, autoplay) {
@@ -352,7 +378,11 @@
       } catch {}
       // 换歌/重载后把速度补回去（audio 元素不会记住上一次的 rate）
       this.applyRate();
-      if (autoplay) this.play(true);
+      if (autoplay) {
+        // 先把增益归零：手动切歌前面已淡出，自动连播也从 0 淡入，接缝更自然
+        this.duckToZero();
+        this.play(true);
+      }
     }
 
     /* ---------- 播放速度 ----------
@@ -498,6 +528,32 @@
       this.audio.volume = 1;
     }
 
+    /** 新歌入轨前先把增益压到 0，play() 里的 fadeTo 才有淡入可走 */
+    duckToZero() {
+      if (!this.gain || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      try {
+        this.gain.gain.cancelScheduledValues(now);
+        this.gain.gain.setValueAtTime(0, now);
+      } catch {}
+      this.audio.volume = 1;
+    }
+
+    /* 手动切歌的听感过渡：先把当前这首淡出（150ms，够消掉切源那一下的硬切），
+       再换源，换完由 duckToZero + play 的淡入接上。
+       自然播完/出错跳歌不走这里——那时已经没有声音可淡出。 */
+    crossfadeOut(fn) {
+      if (!this.gain || !this.ctx || !this.playing) {
+        fn();
+        return;
+      }
+      const t = (this._fadeToken = (this._fadeToken || 0) + 1);
+      this.fadeTo(0, 150);
+      setTimeout(() => {
+        if (t === this._fadeToken) fn();
+      }, 160);
+    }
+
     /* ---------------- modes ---------------- */
     setMode(mode) {
       this.mode = mode;
@@ -615,7 +671,10 @@
       }
       this.index = i;
       this.saveQueue();
-      this.load(this.queue[i], true);
+      const go = () => this.load(this.queue[i], true);
+      // 手动切歌才做淡出；auto（播完/出错）时已经没有声音可淡
+      if (auto) go();
+      else this.crossfadeOut(go);
     }
 
     prev() {
@@ -629,14 +688,14 @@
       if (i < 0) i = this.queue.length - 1;
       this.index = i;
       this.saveQueue();
-      this.load(this.queue[i], true);
+      this.crossfadeOut(() => this.load(this.queue[i], true));
     }
 
     playAt(i) {
       if (i < 0 || i >= this.queue.length) return;
       this.index = i;
       this.saveQueue();
-      this.load(this.queue[i], true);
+      this.crossfadeOut(() => this.load(this.queue[i], true));
     }
 
     playTrack(track, contextList) {
@@ -646,7 +705,7 @@
       } else {
         this.setQueue([track], 0);
       }
-      this.load(track, true);
+      this.crossfadeOut(() => this.load(track, true));
       this.pushRecent(track);
     }
 

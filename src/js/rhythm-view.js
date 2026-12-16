@@ -51,6 +51,35 @@
     return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
   }
 
+  /* 任意 CSS 颜色 -> #rrggbb。注册过的主题色 getPropertyValue 常回 rgb()，
+     直接丢给 hexA 会掉进 fallback，所以先用 1×1 canvas 归一化。 */
+  function cssColor(value, fallback) {
+    try {
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 1;
+      const g = cv.getContext('2d');
+      g.fillStyle = '#000000';
+      g.fillStyle = value;
+      const out = g.fillStyle;
+      if (/^#[0-9a-f]{6}$/i.test(out)) return out;
+      if (/^#[0-9a-f]{3}$/i.test(out)) {
+        return '#' + out.slice(1).split('').map((c) => c + c).join('');
+      }
+    } catch {}
+    return fallback;
+  }
+
+  function shade(hex, k) {
+    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+    if (!m) return hex;
+    return (
+      '#' +
+      [m[1], m[2], m[3]]
+        .map((v) => Math.round(parseInt(v, 16) * k).toString(16).padStart(2, '0'))
+        .join('')
+    );
+  }
+
   function roundPath(g, x, y, w, h, r) {
     const rr = Math.max(0, Math.min(r, w / 2, h / 2));
     g.beginPath();
@@ -304,10 +333,18 @@
       g.closePath();
     }
 
+    refreshTheme() {
+      this._refreshTheme();
+    }
+
     _refreshTheme() {
       const cs = getComputedStyle(document.documentElement);
-      this._c1 = (cs.getPropertyValue('--accent') || '').trim() || '#7c6cff';
-      this._c2 = (cs.getPropertyValue('--accent-3') || '').trim() || '#4fd6ff';
+      this._light = document.documentElement.dataset.theme === 'light';
+      const a = cs.getPropertyValue('--accent');
+      const a3 = cs.getPropertyValue('--accent-3');
+      const at = cs.getPropertyValue('--accent-text');
+      this._c1 = cssColor(this._light ? at : a, '#7c6cff');
+      this._c2 = this._light ? shade(cssColor(a3, '#4fd6ff'), 0.52) : cssColor(a3, '#4fd6ff');
       this._trailSprites = {};
     }
 
@@ -371,18 +408,21 @@
 
       // 轨道面：靠近判定线逐渐亮一点，仍然是半透明的玻璃跑道
       for (let lane = 0; lane < LANES; lane++) {
-        const tint = lane % 2 === 0 ? this._c1 : this._c2;
+        // 浅色下只用主色铺一层极淡的底：两色交替会在白玻璃上混成脏灰
+        const tint = this._light ? this._c1 : lane % 2 === 0 ? this._c1 : this._c2;
         const lg = g.createLinearGradient(0, 0, 0, judgeY);
-        lg.addColorStop(0, hexA(tint, 0.012));
-        lg.addColorStop(0.62, hexA(tint, 0.035));
-        lg.addColorStop(1, hexA(tint, 0.11));
+        lg.addColorStop(0, hexA(tint, this._light ? 0.01 : 0.012));
+        lg.addColorStop(0.62, hexA(tint, this._light ? 0.03 : 0.035));
+        lg.addColorStop(1, hexA(tint, this._light ? 0.1 : 0.11));
         this._lanePath(g, lane);
         g.fillStyle = lg;
         g.fill();
         // 中段一条很淡的竖向高光，让轨道看起来是「面」而不是线
+        // 浅色下没有暗部可借，这条「高光」改用淡墨，才画得出来
+        const sheetInk = this._light ? '#0b0e16' : '#ffffff';
         const sheet = g.createLinearGradient(0, judgeY * 0.42, 0, judgeY);
-        sheet.addColorStop(0, hexA('#ffffff', 0));
-        sheet.addColorStop(1, hexA('#ffffff', 0.045));
+        sheet.addColorStop(0, hexA(sheetInk, 0));
+        sheet.addColorStop(1, hexA(sheetInk, 0.045));
         this._lanePath(g, lane);
         g.fillStyle = sheet;
         g.fill();
@@ -391,12 +431,13 @@
       // 车道分隔线：不画顶边，避免出现「相框」
       g.save();
       g.lineWidth = 1;
+      const sepInk = this._light ? '#0b0e16' : '#ffffff';
       for (let k = 1; k < LANES; k++) {
         const e = this._laneEdge(k);
         const sep = g.createLinearGradient(0, 0, 0, judgeY);
-        sep.addColorStop(0, hexA('#ffffff', 0));
-        sep.addColorStop(0.25, hexA('#ffffff', 0.06));
-        sep.addColorStop(1, hexA('#ffffff', 0.14));
+        sep.addColorStop(0, hexA(sepInk, 0));
+        sep.addColorStop(0.25, hexA(sepInk, this._light ? 0.1 : 0.06));
+        sep.addColorStop(1, hexA(sepInk, this._light ? 0.18 : 0.14));
         g.strokeStyle = sep;
         g.beginPath();
         g.moveTo(e.xTop, 0);
@@ -409,8 +450,8 @@
         const e = this._laneEdge(k);
         const edge = g.createLinearGradient(0, 0, 0, judgeY);
         edge.addColorStop(0, hexA(this._c1, 0));
-        edge.addColorStop(0.35, hexA(this._c1, 0.16));
-        edge.addColorStop(1, hexA(this._c1, 0.5));
+        edge.addColorStop(0.35, hexA(this._c1, this._light ? 0.24 : 0.16));
+        edge.addColorStop(1, hexA(this._c1, this._light ? 0.62 : 0.5));
         g.strokeStyle = edge;
         g.lineWidth = 1.6;
         g.beginPath();
@@ -447,18 +488,21 @@
         const c = n.lane % 2 === 0 ? this._c1 : this._c2;
         const x = q.x - q.w / 2;
         const y = q.y - q.h;
+        const baseAlpha = Math.max(0, Math.min(1, alpha));
         g.save();
-        g.globalAlpha = Math.max(0, Math.min(1, alpha));
+        g.globalAlpha = baseAlpha;
 
         // 拖尾：预渲染的竖直残影贴图，横向盖满胶囊、纵向平滑渐隐
-        const tailH = 110 + 90 * p;
+        // 浅色下拖尾统一用主色、画得更短更淡：深青的残影在白玻璃上像一团脏烟
+        const tailH = (110 + 90 * p) * (this._light ? 0.78 : 1);
         const ty = y + q.h / 2;
-        const sprite = this._trailSprite(c);
+        const sprite = this._trailSprite(this._light ? this._c1 : c);
         if (sprite) {
           g.save();
-          g.globalCompositeOperation = 'lighter';
+          g.globalCompositeOperation = this._light ? 'source-over' : 'lighter';
+          g.globalAlpha = baseAlpha * (this._light ? 0.3 : 1);
           g.drawImage(sprite, q.x - q.w * 0.47, ty - tailH, q.w * 0.94, tailH + q.h * 0.45);
-          g.globalAlpha = 0.35;
+          g.globalAlpha = this._light ? baseAlpha * 0.16 : 0.35;
           g.drawImage(sprite, q.x - q.w * 0.2, ty - tailH * 0.74, q.w * 0.4, tailH * 0.74 + q.h * 0.35);
           g.restore();
         }
@@ -469,14 +513,15 @@
         body.addColorStop(0.55, hexA(c, 0.9));
         body.addColorStop(1, hexA(c, 0.62));
         g.fillStyle = body;
-        g.shadowColor = hexA(c, 0.85);
-        g.shadowBlur = 16;
+        g.shadowColor = hexA(c, this._light ? 0.35 : 0.85);
+        g.shadowBlur = this._light ? 8 : 16;
         roundPath(g, x, y, q.w, q.h, q.h / 2);
         g.fill();
         g.shadowBlur = 0;
-        g.fillStyle = hexA('#ffffff', 0.34);
+        // 浅色下胶囊是深色实心，顶部高光要用白色，墨色线在深底上看不见
+        g.fillStyle = hexA('#ffffff', this._light ? 0.36 : 0.34);
         g.fillRect(x + q.w * 0.12, y + 1.1, q.w * 0.76, 1);
-        g.strokeStyle = hexA('#ffffff', 0.26);
+        g.strokeStyle = hexA('#ffffff', this._light ? 0.26 : 0.26);
         g.lineWidth = 1;
         g.stroke();
         g.restore();
@@ -538,7 +583,7 @@
           vg.addColorStop(1, hexA(c, 0.62 * flash * k));
           g.fillStyle = vg;
           g.save();
-          g.globalCompositeOperation = 'lighter';
+          g.globalCompositeOperation = this._light ? 'source-over' : 'lighter';
           g.beginPath();
           g.moveTo(xAt(L, yTop), yTop);
           g.lineTo(xAt(R, yTop), yTop);
@@ -554,7 +599,7 @@
           const ti = t - i * 0.1;
           if (ti <= 0) continue;
           g.save();
-          g.globalCompositeOperation = 'lighter';
+          g.globalCompositeOperation = this._light ? 'source-over' : 'lighter';
           g.globalAlpha = (1 - ti) * (i === 0 ? 0.95 : 0.5);
           g.strokeStyle = hexA(c, 0.95);
           g.lineWidth = i === 0 ? 2.5 : 1.6;
@@ -567,9 +612,9 @@
         }
         // 中心的一点白光，高潮时更大更亮
         g.save();
-        g.globalCompositeOperation = 'lighter';
+        g.globalCompositeOperation = this._light ? 'source-over' : 'lighter';
         g.globalAlpha = Math.max(0, 1 - t / 0.5) * (lv === 3 ? 1 : 0.85);
-        g.fillStyle = hexA('#ffffff', 0.55);
+        g.fillStyle = this._light ? hexA('#0b0e16', 0.42) : hexA('#ffffff', 0.55);
         g.shadowColor = hexA(c, 1);
         g.shadowBlur = lv === 3 ? 30 : 22;
         g.beginPath();
@@ -609,15 +654,17 @@
       g.shadowBlur = 18 + 26 * pulse + 20 * climaxPulse;
       g.fillRect(x0, y - 1.75, x1 - x0, 3.5);
       g.restore();
-      // 一条白芯，让判定线在亮背景上也不会糊掉
-      g.fillStyle = hexA('#ffffff', 0.3 + 0.3 * pulse + 0.25 * climaxPulse);
+      // 一条对比芯，让判定线在亮/暗背景上都不会糊掉
+      g.fillStyle = this._light
+        ? hexA('#0b0e16', 0.26 + 0.2 * pulse + 0.16 * climaxPulse)
+        : hexA('#ffffff', 0.3 + 0.3 * pulse + 0.25 * climaxPulse);
       g.fillRect(x0 + 12, y - 0.5, x1 - x0 - 24, 1);
       // 重拍/高潮：整条判定线闪一下
       const lineFlash = 0.42 * strongPulse + 0.25 * climaxPulse;
       if (lineFlash > 0) {
         g.save();
         g.globalAlpha = lineFlash;
-        g.fillStyle = hexA('#ffffff', 0.9);
+        g.fillStyle = this._light ? hexA(this._c1, 0.55) : hexA('#ffffff', 0.9);
         g.shadowColor = hexA(this._c1, 1);
         g.shadowBlur = 22;
         g.fillRect(x0, y - 2, x1 - x0, 4);
@@ -637,7 +684,7 @@
       const el = this._flashEl;
       if (!el) return;
       el.style.setProperty('--rhythm-flash-color', this._c1);
-      el.style.setProperty('--rhythm-flash-a', level >= 3 ? '0.3' : '0.15');
+      el.style.setProperty('--rhythm-flash-a', this._light ? (level >= 3 ? '0.16' : '0.08') : level >= 3 ? '0.3' : '0.15');
       el.classList.remove('is-hit');
       void el.offsetWidth;
       el.classList.add('is-hit');

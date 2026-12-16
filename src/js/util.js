@@ -113,11 +113,11 @@
       const set = this.map.get(evt);
       if (set) set.delete(fn);
     }
-    emit(evt, payload) {
+    emit(evt, ...args) {
       const set = this.map.get(evt);
       if (set) for (const fn of Array.from(set)) {
         try {
-          fn(payload);
+          fn(...args);
         } catch (err) {
           console.error('[bus]', evt, err);
         }

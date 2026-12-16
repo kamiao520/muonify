@@ -22,6 +22,11 @@
   display: block;
   width: 100%;
   height: 100%;
+  /* 浅色玻璃舞台是 .rhythm::before（定位层），会盖在普通流内容上面；
+     画布也跟着定位并抬到它上面，轨道才看得见 */
+  position: absolute;
+  inset: 0;
+  z-index: 1;
 }
 /* 舞台自带的上下渐隐遮罩会吃掉轨道顶部/底部，节奏模式下取消 */
 .lyr__stage.is-rhythm {
@@ -39,6 +44,53 @@
   transition: filter 400ms ease;
 }
 
+/* ---------- 浅色节奏舞台 ----------
+   深色是暗背景 + 亮轨道；浅色保留同样的「透出封面」的观感：
+   一层半透明磨砂白 + 背后提亮，封面颜色能透上来，轨道仍然是压深的墨色 */
+html[data-theme="light"] .lyr.is-rhythm .rhythm::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 18px;
+  background:
+    radial-gradient(82% 72% at 50% 38%, rgba(255, 255, 255, 0.3) 0%, rgba(248, 249, 253, 0.17) 68%, rgba(243, 245, 251, 0.13) 100%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(246, 248, 252, 0.14) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 24px 60px -30px rgba(20, 24, 40, 0.28);
+  /* 先提亮背后的封面再磨砂：不管封面多深，深墨轨道都能压得住 */
+  backdrop-filter: blur(26px) saturate(140%) brightness(1.1);
+  -webkit-backdrop-filter: blur(26px) saturate(140%) brightness(1.1);
+}
+/* 节奏模式里歌词页的白色 veil 会盖掉封面，透出来就只剩一片白；
+   浅色节奏下把它压到很薄，颜色才能透到舞台上 */
+html[data-theme="light"] #lyr.is-rhythm .lyr__veil {
+  background:
+    radial-gradient(90% 70% at 20% 20%, color-mix(in srgb, var(--accent) 12%, transparent) 0%, transparent 62%),
+    radial-gradient(80% 70% at 88% 82%, color-mix(in srgb, var(--accent-2) 9%, transparent) 0%, transparent 60%),
+    linear-gradient(180deg, rgba(250, 250, 253, 0.24) 0%, rgba(246, 247, 251, 0.36) 100%);
+}
+/* 深色那套「压暗封面」在浅色下会把透上来的颜色弄脏，改成提亮、轻降饱和 */
+html[data-theme="light"] .lyr.is-rhythm .lyr__bg {
+  filter: blur(24px) saturate(130%) brightness(1.06);
+}
+/* 自定义背景同理：不再压暗，提亮后透过磨砂玻璃 */
+html[data-theme="light"] #lyr.is-rhythm .lyr__media .bg-el {
+  filter: blur(22px) brightness(1.1) saturate(104%);
+}
+/* 浅色下别把占位文字 blur 成一团灰块：直接淡出，舞台才是主角 */
+html[data-theme="light"] .lyr.is-rhythm .lyr__stage > *:not(.rhythm) {
+  opacity: 0;
+  filter: blur(6px);
+  transition:
+    opacity 320ms ease,
+    filter 320ms ease;
+}
+html[data-theme="light"] .rhythm-flash {
+  mix-blend-mode: normal;
+}
+
 /* 节奏模式下歌词样式按钮不适用 */
 .lyr.is-rhythm #lyr-styles {
   opacity: 0.35;
@@ -47,6 +99,9 @@
 
 #lyr-rhythm-btn.is-on {
   color: var(--accent);
+}
+html[data-theme="light"] #lyr-rhythm-btn.is-on {
+  color: var(--accent-text);
 }
 
 /* 全屏命中光晕：重音/高潮时整窗闪一下，用叠加模式只提亮不压暗 */

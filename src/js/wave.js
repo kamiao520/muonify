@@ -283,7 +283,10 @@
       // 原来柱高几乎撑满整个画布，看起来是一整块涂抹；压到七成左右
       const cap = Math.round(h * 0.7);
       const { accent } = this.colors();
-      const light = document.documentElement.dataset.theme === 'light';
+      // 歌词层两种主题都用深色底，波形要跟着用白色系；
+      // 主界面播放条仍按当前主题取色
+      const onDarkLyrics = !!this.canvas.closest && !!this.canvas.closest('#lyr');
+      const light = document.documentElement.dataset.theme === 'light' && !onDarkLyrics;
       const dimBar = light ? 'rgba(18, 21, 31, 0.18)' : 'rgba(255, 255, 255, 0.17)';
       const knob = light ? '#12151f' : '#ffffff';
       const playedBars = Math.round(this.ratio * n);

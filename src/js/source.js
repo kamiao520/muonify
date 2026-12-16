@@ -128,26 +128,10 @@
     };
   }
 
-  async function resolve(track) {
+  /** 只取歌词，不碰取流；已经拿到/确认没有就跳过 */
+  async function fetchLyric(track) {
     if (!track || !track.isRemote) return track;
-    if (track.url) return track;
-    const quality = qualityOf(track.sourceId);
-    const res = await api.sources.url(track.sourceId, { id: track.id, title: track.title, raw: track.raw }, quality);
-    if (!res || !res.ok) throw new Error((res && res.error) || '取流失败');
-    track.url = res.proxy;
-    // 实际音质由音源返回，平台降档时这里拿到的是真实值
-    if (res.quality && res.quality.label) {
-      track.audio = res.quality;
-      // 128 档可能只给试听片段，得说清楚，别让人以为放的是整首
-      if (res.quality.trial) {
-        track.trial = true;
-        MU.island.notify('这首歌只提供试听片段', 'info');
-      }
-      // 播放条的音质徽标在 player:track 那一刻还是空的（取流没完成），补一次
-      MU.bus.emit('player:quality', track);
-    }
-    if (!track.language && track.raw && track.raw.language) track.language = track.raw.language;
-    // try to fetch word-level lyric from the plugin
+    if (track.lyricsRaw || track.lyricFailed) return track;
     try {
       const res2 = await api.sources.lyric(track.sourceId, { id: track.id, title: track.title, raw: track.raw });
       // 宿主统一回 { lyric, credits }；老插件回纯字符串也兼容
@@ -165,15 +149,66 @@
       track.lyricFailed = true;
     }
     // 歌词比音频晚到：load() 早就发过 player:track 了，这里补一次通知，
-    // 否则歌词页会停在「这首歌还没有歌词」不再刷新。有没有歌词都要通知，
-    // 好让界面把等待态收掉。
+    // 否则歌词页会停在「正在获取」不再刷新。有没有歌词都要通知，好让界面收掉等待态。
     MU.bus.emit('player:lyric', track);
+    return track;
+  }
+
+  /** 「音源:曲目:音质」：平台每次取流的地址都带新 token，url 哈希不能当身份 */
+  function trackKeyOf(track, quality) {
+    return `${track.sourceId || ''}:${track.id || ''}:${quality || ''}`;
+  }
+
+  /** 把稳定 key 挂到代理地址上，宿主落缓存时一起记下来 */
+  function withTrackKey(proxy, trackKey) {
+    if (!proxy) return proxy;
+    const sep = proxy.includes('?') ? '&' : '?';
+    return proxy + sep + 't=' + encodeURIComponent(trackKey);
+  }
+
+  /* opts.silent：给「预取下一首」用，不弹「正在取流…」 */
+  async function resolve(track, opts) {
+    if (!track || !track.isRemote) return track;
+    const silent = !!(opts && opts.silent);
+    const quality = qualityOf(track.sourceId);
+    if (!track.url) {
+      // 先问宿主：这首歌有没有落过盘？命中就直接播本地，连平台接口都不打
+      if (api && api.mediaCachedUrl) {
+        try {
+          const cached = await api.mediaCachedUrl({ sourceId: track.sourceId, id: track.id, quality });
+          if (cached) {
+            track.url = cached;
+            track.cached = true;
+          }
+        } catch {}
+      }
+    }
+    if (!track.url) {
+      if (!silent) MU.island.notify('正在取流…', 'download');
+      const res = await api.sources.url(track.sourceId, { id: track.id, title: track.title, raw: track.raw }, quality);
+      if (!res || !res.ok) throw new Error((res && res.error) || '取流失败');
+      // 实际音质由音源返回，平台降档时这里拿到的是真实值
+      if (res.quality && res.quality.label) {
+        track.audio = res.quality;
+        // 128 档可能只给试听片段，得说清楚，别让人以为放的是整首
+        if (res.quality.trial) {
+          track.trial = true;
+          MU.island.notify('这首歌只提供试听片段', 'info');
+        }
+        // 播放条的音质徽标在 player:track 那一刻还是空的（取流没完成），补一次
+        MU.bus.emit('player:quality', track);
+      }
+      if (!track.language && track.raw && track.raw.language) track.language = track.raw.language;
+      // 缓存按「请求的档位」记，避免平台临时降档导致下次切歌查不到同一条
+      track.url = withTrackKey(res.proxy, trackKeyOf(track, quality));
+    }
+    // 已经取过流但歌词还没到的曲目（比如从队列恢复），这里也会补一次
+    await fetchLyric(track);
     return track;
   }
 
   async function play(song, contextList) {
     const track = song.__track || toTrack(song);
-    MU.island.notify('正在取流…', 'download');
     try {
       await resolve(track);
     } catch (err) {
@@ -572,6 +607,7 @@
     init,
     search,
     resolve,
+    fetchLyric,
     toTrack,
     play,
     openDir,

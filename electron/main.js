@@ -559,13 +559,19 @@ async function fileResponse(filePath, mime, range) {
    快速跳歌的列表不会把没听的歌全下一遍。 */
 let prefetchTimer = 0;
 let prefetchTarget = '';
-function schedulePrefetch(target, contentType) {
-  if (prefetchTarget === target) return;
+let prefetchKey = '';
+function schedulePrefetch(target, contentType, trackKey) {
+  if (prefetchTarget === target) {
+    // 同一首又换了 track key（音质切换）：补最新的，别用旧 key 记缓存
+    if (trackKey) prefetchKey = trackKey;
+    return;
+  }
   clearTimeout(prefetchTimer);
   prefetchTarget = target;
+  prefetchKey = trackKey || '';
   prefetchTimer = setTimeout(() => {
     if (mediaCache.lookup(target)) return;
-    mediaCache.prefetch(target, contentType).catch(() => {});
+    mediaCache.prefetch(target, contentType, prefetchKey).catch(() => {});
   }, 4000);
 }
 
@@ -585,12 +591,15 @@ app.whenReady().then(() => {
       if (url.host === 'remote') {
         const target = url.searchParams.get('u');
         if (!target) return new Response('missing url', { status: 400 });
+        // 稳定的「音源:曲目:音质」键，落缓存时一起记下来，下次切歌直接查
+        const trackKey = url.searchParams.get('t') || '';
         const range = request.headers.get('range');
         if (mediaReady) await mediaReady; // 索引还没读完就查，会白跑一趟网络
 
         // 命中本地缓存：直接当本地文件发，秒开、断网也能放
         const hit = mediaCache.lookup(target);
         if (hit) {
+          if (trackKey) mediaCache.bindTrack(hit.key, trackKey);
           mediaCache.touch(target);
           const cached = await fileResponse(hit.file, MIME['.' + hit.type] || 'audio/mpeg', range);
           if (cached) return cached;
@@ -608,9 +617,22 @@ app.whenReady().then(() => {
 
         /* 播放照常走代理，另外安排一次后台整首下载。
            延迟 4 秒再下：用户快速跳歌时不会把没听的歌全下一遍。 */
-        schedulePrefetch(target, headers['Content-Type']);
+        schedulePrefetch(target, headers['Content-Type'], trackKey);
 
         return new Response(Readable.toWeb(upstream), { status: upstream.statusCode || 200, headers });
+      }
+
+      /* 已缓存的曲目直接按 key 取本地文件：渲染层命中 track 缓存后走这里，
+         不碰网络，也就没有「正在取流…」的等待 */
+      if (url.host === 'cached') {
+        const key = url.searchParams.get('k') || '';
+        if (mediaReady) await mediaReady;
+        const hit = key ? mediaCache.fileFor(key) : null;
+        if (!hit) return new Response('not found', { status: 404 });
+        mediaCache.touchKey(key);
+        const range = request.headers.get('range');
+        const cached = await fileResponse(hit.file, MIME['.' + hit.type] || 'audio/mpeg', range);
+        return cached || new Response('not found', { status: 404 });
       }
 
       const filePath = decodeURIComponent(url.searchParams.get('p') || '');
@@ -1447,6 +1469,16 @@ ipcMain.handle('app:minimizeToTrayHint', () => true);
 
 /* ---------------- 缓存（设置页） ---------------- */
 const cacheBase = () => app.getPath('userData');
+
+/* 播放前先问一句：这首歌（音源 + 曲目 + 音质）有没有落过盘？
+   有就直接给 media://cached，渲染层跳过平台取流，切歌不再卡「取流中」 */
+ipcMain.handle('media:cachedUrl', async (_e, q) => {
+  if (!q || !q.sourceId || !q.id) return '';
+  if (mediaReady) await mediaReady;
+  const trackKey = `${q.sourceId}:${q.id}:${q.quality || ''}`;
+  const hit = mediaCache.lookupTrack(trackKey);
+  return hit ? 'media://cached?k=' + encodeURIComponent(hit.key) : '';
+});
 
 /* 两部分合起来算一份：Chromium 的网页缓存 + 我们自己落的音乐缓存 */
 async function cacheSnapshot() {

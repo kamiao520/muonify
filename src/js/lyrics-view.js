@@ -261,9 +261,10 @@
       U.$('#lyr-play').addEventListener('click', () => MU.player.toggle());
       U.$('#lyr-prev').addEventListener('click', () => MU.player.prev());
       U.$('#lyr-next').addEventListener('click', () => MU.player.next());
-      U.$('#lyr-theme').addEventListener('click', () => {
+      U.$('#lyr-theme').addEventListener('click', (ev) => {
         const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-        MU.bus.emit('ui:theme', next);
+        const r = ev.currentTarget.getBoundingClientRect();
+        MU.bus.emit('ui:theme', next, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
       });
 
       /* 顶部条上那枚全屏键：全屏进/出都走同一个入口（和标题栏那枚是同一套逻辑）。
@@ -412,6 +413,22 @@
       this.open = true;
       this.root.classList.add('is-open');
       document.body.classList.add('lyr-open');
+      /* 重新打开时不要停在退出前的等待态：
+         歌词已经在手上就直接重画；还没拿到就顺手补一次请求 */
+      if (this.track) {
+        const sameDoc = this.doc && this.doc.synced && this._docTrackId === this.track.id;
+        if (this.track.lyricsRaw && !sameDoc) {
+          this.setDoc(this.track.lyricsRaw);
+        } else if (
+          this.track.isRemote &&
+          !this.track.lyricsRaw &&
+          !this.track.lyricFailed &&
+          MU.sources &&
+          MU.sources.fetchLyric
+        ) {
+          MU.sources.fetchLyric(this.track);
+        }
+      }
       MU.bus.emit('ui:lyricsOpened');
       // 打开时先把上下两条悬浮控件亮一会儿，让人知道入口在哪，随后自己收起来
       this._ptrY = null;
@@ -480,7 +497,7 @@
       if (!raw && track.lyricsPath) raw = track.lyricsPath;
       // 在线歌的歌词要等取流之后才有，先给等待态，别急着说「没有歌词」
       if (!raw && track.isRemote && !track.lyricFailed) {
-        this.renderEmpty('正在获取歌词…', '歌词会随音频一起到达');
+        this.renderEmpty('正在获取歌词…', '歌词会随音频一起到达', 'loading');
         return;
       }
       const doc = MU.lyricParser.parse(raw);
@@ -551,7 +568,10 @@
 
     setDoc(raw) {
       this.doc = MU.lyricParser.parse(raw);
+      this._docTrackId = this.track ? this.track.id : null;
       if (!this.doc.synced || !this.doc.lines.length) {
+        this.doc = null;
+        this._docTrackId = null;
         // 本地歌可以放 .lrc 文件补救，在线歌只能等音源收录，文案要分开
         const remote = this.track && this.track.isRemote;
         this.renderEmpty(
@@ -580,14 +600,21 @@
       }
     }
 
-    renderEmpty(title, desc) {
+    renderEmpty(title, desc, kind) {
       this.clearStage();
+      this.doc = null;
+      this._docTrackId = null;
       if (MU.lyricsFx) MU.lyricsFx.setLyrics(null, this.track);
-      const wrap = U.el('div', { class: 'lyr__none' }, [
+      const card = U.el('div', { class: 'lyr__none-card' }, [
+        U.el('div', { class: 'lyr__none-mark' }, [U.icon('note')]),
         U.el('strong', { text: title }),
-        U.el('div', { text: desc }),
+        U.el('div', { class: 'lyr__none-sub', text: desc }),
       ]);
-      this.stage.appendChild(wrap);
+      if (kind === 'loading') {
+        card.dataset.kind = 'loading';
+        card.appendChild(U.el('div', { class: 'lyr__none-dots' }, [U.el('i'), U.el('i'), U.el('i')]));
+      }
+      this.stage.appendChild(U.el('div', { class: 'lyr__none' }, [card]));
       this.scroller = null;
       this.lineEls = [];
       this.wordEls = [];

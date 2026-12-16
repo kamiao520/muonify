@@ -15,12 +15,6 @@
     radial-gradient(90% 70% at 86% 88%, color-mix(in srgb, var(--accent-2) 18%, transparent) 0%, transparent 58%),
     #06060a;
 }
-html[data-theme="light"] .lyr {
-  background:
-    radial-gradient(110% 80% at 18% 12%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 58%),
-    radial-gradient(90% 70% at 86% 88%, color-mix(in srgb, var(--accent-2) 14%, transparent) 0%, transparent 58%),
-    #f3f4f8;
-}
 /* visibility is owned by display, so it can never be stuck mid-fade */
 .lyr.is-open {
   display: flex;
@@ -59,13 +53,6 @@ html[data-theme="light"] .lyr {
     radial-gradient(80% 70% at 88% 82%, color-mix(in srgb, var(--accent-2) 20%, transparent) 0%, transparent 60%),
     linear-gradient(180deg, rgba(6, 6, 10, 0.55) 0%, rgba(6, 6, 10, 0.82) 100%);
 }
-html[data-theme="light"] .lyr__veil {
-  background:
-    radial-gradient(90% 70% at 20% 20%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 62%),
-    radial-gradient(80% 70% at 88% 82%, color-mix(in srgb, var(--accent-2) 12%, transparent) 0%, transparent 60%),
-    linear-gradient(180deg, rgba(250, 250, 253, 0.72) 0%, rgba(246, 247, 251, 0.9) 100%);
-}
-
 /* top bar: leave the center free for the dynamic island */
 .lyr__top {
   position: relative;
@@ -145,9 +132,6 @@ body.lyr-open .full-exit {
   backdrop-filter: blur(24px) saturate(160%);
   box-shadow: 0 22px 46px -20px rgba(0, 0, 0, 0.85);
   z-index: 8;
-}
-html[data-theme="light"] .lyr__style-menu {
-  background: rgba(255, 255, 255, 0.94);
 }
 .lyr__styles.is-open .lyr__style-menu {
   display: flex;
@@ -288,7 +272,7 @@ html[data-theme="light"] .lyr__style-menu {
   font-weight: 700;
   line-height: 1.34;
   letter-spacing: -0.01em;
-  color: rgba(255, 255, 255, 0.52);
+  color: var(--lyr-main);
   transition:
     font-size var(--dur-4) var(--ease-spring),
     color var(--dur-3) var(--ease-out),
@@ -297,15 +281,12 @@ html[data-theme="light"] .lyr__style-menu {
   /* 断行时别把最后一个词（比如 "ears"）单独甩到下一行 */
   text-wrap: pretty;
 }
-html[data-theme="light"] .lyr-line__main {
-  color: rgba(18, 21, 31, 0.48);
-}
 
 .lyr-line__sub {
   font-size: 15px;
   font-weight: 500;
   line-height: 1.5;
-  color: var(--tx-4);
+  color: var(--lyr-sub);
   opacity: 0.7;
   transition: opacity var(--dur-3), font-size var(--dur-4) var(--ease-spring);
 }
@@ -323,61 +304,50 @@ html[data-theme="light"] .lyr-line__main {
 }
 .lyr-line[data-state="current"] .lyr-line__main {
   font-size: 44px;
-  color: var(--tx-1);
+  color: var(--lyr-main-strong);
   text-shadow: 0 0 42px color-mix(in srgb, var(--accent) 34%, transparent);
 }
 .lyr-line[data-state="current"] .lyr-line__sub {
   font-size: 17px;
-  color: var(--tx-2);
+  color: var(--lyr-sub);
   opacity: 1;
 }
 
-/* ---------- word-level fill ---------- */
+/* ---------- word-level fill ----------
+   以前是 background-image + background-clip:text 做卡拉OK填充。
+   当前句的字上挂着入场 opacity 合成层，Chromium 在部分合成状态下会把
+   「按字形裁切的背景」整层丢掉，字只剩 text-shadow 的白边——
+   深色下白字看不出异常，浅色下就是整句发白、像没上色。
+   改成两层：字本身画「未唱」色，::after 用 clip-path 盖一层「已唱」色。 */
 .lyr-w {
   display: inline-block;
   white-space: pre;
-  background-image: linear-gradient(
-    92deg,
-    var(--fill-color, #fff) 0%,
-    var(--fill-color, #fff) calc(var(--p, 0) * 100%),
-    var(--base-color, rgba(255, 255, 255, 0.26)) calc(var(--p, 0) * 100%),
-    var(--base-color, rgba(255, 255, 255, 0.26)) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  transition: background-image 90ms linear;
   position: relative;
+  color: var(--base-color, var(--lyr-word-base));
+  transition: color 200ms linear;
+}
+.lyr-w::after {
+  content: attr(data-ch);
+  position: absolute;
+  inset: 0;
+  color: var(--fill-color, var(--lyr-word-fill));
+  clip-path: inset(0 calc((1 - var(--p, 0)) * 100%) 0 0);
+  /* 白边光晕只留底层那一份，叠两层会糊 */
+  text-shadow: none;
+  pointer-events: none;
 }
 
 .lyr-line[data-state="current"] .lyr-w {
-  --fill-color: #fff;
-  --base-color: rgba(255, 255, 255, 0.24);
-}
-html[data-theme="light"] .lyr-line[data-state="current"] .lyr-w {
-  --fill-color: #12151f;
-  --base-color: rgba(18, 21, 31, 0.22);
+  --fill-color: var(--lyr-word-fill);
+  --base-color: var(--lyr-word-base);
 }
 
 /* active glyph glow: applied to the in-flight word only */
 .lyr-w.is-singing {
   filter: drop-shadow(0 0 16px color-mix(in srgb, var(--accent) 62%, transparent));
 }
-
-/* karaoke sweep highlight on top of filled text */
-.lyr-w.is-singing::after {
-  content: attr(data-ch);
-  position: absolute;
-  inset: 0;
-  color: transparent;
-  background-image: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.85) 50%, transparent 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  opacity: calc(var(--p, 0) * 0.55);
-  pointer-events: none;
-}
+/* 逐字填充的亮部由 is-singing 的 drop-shadow 提供；
+   原来那条 background-clip 的白色扫光在合成层里同样会丢，删掉不再叠 */
 
 /* ---------- 逐字入场 ----------
    行一拿到 data-state=current，字按 --i 错峰淡入。
@@ -400,8 +370,8 @@ html[data-theme="light"] .lyr-line[data-state="current"] .lyr-w {
 
 /* ---------- translation sub-line word fill ---------- */
 .lyr-line__sub .lyr-w {
-  --fill-color: color-mix(in srgb, var(--accent) 55%, white);
-  --base-color: rgba(255, 255, 255, 0.2);
+  --fill-color: color-mix(in srgb, var(--accent) 55%, var(--accent-lift));
+  --base-color: var(--lyr-word-base);
 }
 
 /* ---------- waveform seek ---------- */
@@ -442,11 +412,6 @@ html[data-theme="light"] .lyr-line[data-state="current"] .lyr-w {
 .wave__tip[hidden] {
   display: none;
 }
-html[data-theme="light"] .wave__tip {
-  background: rgba(255, 255, 255, 0.92);
-  color: #12151f;
-}
-
 /* ============================================================
    STYLE: classic — 左对齐的歌词内页，当前句左侧起一道短竖
    ============================================================ */
@@ -507,19 +472,19 @@ html[data-theme="light"] .wave__tip {
   line-height: 1.34;
   letter-spacing: 0.01em;
   text-transform: lowercase;
-  color: rgba(255, 255, 255, 0.42);
+  color: var(--lyr-faint);
 }
 .lyr__stage[data-style="cinema"] .lyr-line__sub {
   font-size: 13.5px;
   letter-spacing: 0.1em;
-  color: rgba(255, 255, 255, 0.42);
+  color: var(--lyr-faint);
 }
 .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-line__main {
   font-size: clamp(34px, 4.4vw, 62px);
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.005em;
-  color: #fff;
+  color: var(--lyr-main-strong);
   /* 整行点亮：主色底光让「这一行」从模糊的背景里浮出来，不是靠加粗 */
   text-shadow:
     0 14px 48px rgba(0, 0, 0, 0.42),
@@ -527,7 +492,7 @@ html[data-theme="light"] .wave__tip {
 }
 .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-line__sub {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.62);
+  color: var(--lyr-sub);
 }
 .lyr__stage[data-style="cinema"] .lyr-line[data-state="past"],
 .lyr__stage[data-style="cinema"] .lyr-line[data-state="future"] {
@@ -536,12 +501,8 @@ html[data-theme="light"] .wave__tip {
 }
 /* 这一版是「字幕」不是卡拉OK：整句同色，逐字填涂会读成半句话 */
 .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-w {
-  --fill-color: #fff;
-  --base-color: #fff;
-}
-html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-w {
-  --fill-color: #12151f;
-  --base-color: #12151f;
+  --fill-color: var(--lyr-word-fill);
+  --base-color: var(--lyr-word-fill);
 }
 .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-w.is-singing::after {
   opacity: 0;
@@ -590,19 +551,6 @@ html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line[data-state="
     radial-gradient(88% 66% at 50% 42%, rgba(6, 6, 10, 0.16) 0%, rgba(6, 6, 10, 0.52) 100%),
     linear-gradient(180deg, rgba(6, 6, 10, 0.16) 0%, rgba(6, 6, 10, 0.62) 100%);
 }
-html[data-theme="light"] #lyr[data-style="cinema"] .lyr__veil {
-  background:
-    radial-gradient(88% 66% at 50% 42%, rgba(250, 250, 253, 0.2) 0%, rgba(250, 250, 253, 0.56) 100%),
-    linear-gradient(180deg, rgba(250, 250, 253, 0.22) 0%, rgba(250, 250, 253, 0.7) 100%);
-}
-html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line[data-state="current"] .lyr-line__main {
-  color: #12151f;
-  text-shadow: 0 12px 40px rgba(0, 0, 0, 0.14);
-}
-html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line__main {
-  color: rgba(18, 21, 31, 0.38);
-}
-
 /* ============================================================
    STYLE: tele — 提词器：只留当前句和下一句，其余不占位
    ============================================================ */
@@ -686,12 +634,12 @@ html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line__main {
 .lyr__stage[data-style="tele"] .lyr-line.is-next .lyr-line__main {
   font-size: clamp(18px, 1.9vw, 25px);
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.42);
+  color: var(--lyr-faint);
   letter-spacing: 0;
 }
 .lyr__stage[data-style="tele"] .lyr-line.is-next .lyr-line__sub {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.26);
+  color: var(--lyr-ghost);
 }
 
 /* ============================================================
@@ -713,8 +661,8 @@ html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line__main {
   background: linear-gradient(
     180deg,
     transparent,
-    rgba(255, 255, 255, 0.13) 6%,
-    rgba(255, 255, 255, 0.13) 94%,
+    var(--lyr-rule) 6%,
+    var(--lyr-rule) 94%,
     transparent
   );
 }
@@ -742,7 +690,7 @@ html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line__main {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   text-align: right;
-  color: rgba(255, 255, 255, 0.34);
+  color: var(--lyr-time);
   transition: color var(--dur-3) var(--ease-out);
 }
 .lyr__stage[data-style="cascade"] .lyr-line__main {
@@ -839,26 +787,6 @@ html[data-theme="light"] .lyr__stage[data-style="cinema"] .lyr-line__main {
 }
 .lyr__stage[data-style="cascade"] .lyr-line[data-state="future"] {
   opacity: 0.34;
-}
-
-/* 浅色主题下这些写死的白字要换回深色，否则等于消失 */
-html[data-theme="light"] .lyr__stage[data-style="tele"] .lyr-line.is-next .lyr-line__main {
-  color: rgba(18, 21, 31, 0.46);
-}
-html[data-theme="light"] .lyr__stage[data-style="tele"] .lyr-line.is-next .lyr-line__sub {
-  color: rgba(18, 21, 31, 0.3);
-}
-html[data-theme="light"] .lyr__stage[data-style="cascade"] .lyr-line::before {
-  color: rgba(18, 21, 31, 0.36);
-}
-html[data-theme="light"] .lyr__stage[data-style="cascade"] .lyr__scroller::before {
-  background: linear-gradient(
-    180deg,
-    transparent,
-    rgba(18, 21, 31, 0.14) 6%,
-    rgba(18, 21, 31, 0.14) 94%,
-    transparent
-  );
 }
 
 /* ============================================================
@@ -1020,29 +948,6 @@ html[data-theme="light"] .lyr__stage[data-style="cascade"] .lyr__scroller::befor
 #lyr[data-style="cinema"] .lyr__wave:nth-child(7) { animation-delay: -3.75s; }
 #lyr[data-style="cinema"] .lyr__wave:nth-child(8) { animation-delay: -5.25s; }
 
-html[data-theme="light"] #lyr[data-style="cinema"] .lyr__veil::after {
-  background-image: repeating-radial-gradient(
-    circle at 50% 50%,
-    rgba(18, 21, 31, 0.05) 0px,
-    rgba(18, 21, 31, 0.02) 9px,
-    rgba(18, 21, 31, 0) 30px,
-    rgba(18, 21, 31, 0) 64px
-  );
-}
-html[data-theme="light"] #lyr[data-style="cinema"] .lyr__veil::before {
-  background: rgba(255, 255, 255, 0.26);
-  box-shadow: inset 0 0 170px 24px rgba(255, 255, 255, 0.42);
-}
-html[data-theme="light"] #lyr[data-style="cinema"] .lyr__wave {
-  background-image: radial-gradient(
-    closest-side,
-    rgba(18, 21, 31, 0) calc(100% - 16px),
-    rgba(18, 21, 31, 0.07) calc(100% - 8px),
-    rgba(18, 21, 31, 0.17) calc(100% - 3px),
-    rgba(18, 21, 31, 0) 100%
-  );
-}
-
 @keyframes lyr-sonar {
   0% {
     scale: 0.08;
@@ -1115,10 +1020,6 @@ html[data-theme="light"] #lyr[data-style="cinema"] .lyr__wave {
 .lyr__rail:hover i {
   height: 4px;
 }
-html[data-theme="light"] .lyr__rail::before {
-  background: rgba(18, 21, 31, 0.12);
-}
-
 .lyr__transport {
   display: none;
   position: absolute;
@@ -1199,10 +1100,6 @@ html[data-theme="light"] .lyr__rail::before {
 #lyr[data-style="cinema"].is-hover-foot .lyr__transport:hover {
   opacity: 1;
 }
-html[data-theme="light"] .lyr__transport {
-  background: rgba(255, 255, 255, 0.62);
-}
-
 /* ============================================================
    side panel
    ============================================================ */
@@ -1350,7 +1247,6 @@ body.is-playing .lyr__cover {
   color: #ffc76b;
   font-variant-numeric: tabular-nums;
 }
-
 .lyr__controls {
   display: flex;
   align-items: center;
@@ -1367,22 +1263,100 @@ body.is-playing .lyr__cover {
   margin-top: 7px;
 }
 
-/* no-lyrics fallback */
+/* no-lyrics / loading fallback：一张小玻璃卡，别让整页只剩两行字 */
 .lyr__none {
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
   height: 100%;
+  padding: 24px;
+}
+.lyr__none-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 12px;
-  color: var(--tx-3);
-  font-size: 13px;
+  min-width: 300px;
+  max-width: 440px;
+  padding: 30px 36px 28px;
+  border-radius: 26px;
+  background: linear-gradient(168deg, var(--glass-2) 0%, var(--glass-1) 100%);
+  border: 1px solid var(--glass-line);
+  box-shadow:
+    inset 0 1px 0 var(--glass-line-hi),
+    var(--shadow-md);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   text-align: center;
+  animation: lyr-none-in 420ms var(--ease-soft) both;
+}
+@keyframes lyr-none-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.lyr__none-mark {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 16px;
+  color: var(--accent-text);
+  background:
+    radial-gradient(120% 120% at 30% 20%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 72%),
+    var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+  margin-bottom: 2px;
+}
+.lyr__none-mark .ic {
+  width: 22px;
+  height: 22px;
 }
 .lyr__none strong {
-  font-size: 15px;
-  color: var(--tx-2);
-  font-weight: 550;
+  font-size: 17px;
+  color: var(--tx-1);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.lyr__none-sub {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--tx-3);
+}
+.lyr__none-dots {
+  display: flex;
+  gap: 5px;
+  margin-top: 2px;
+}
+.lyr__none-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.35;
+  animation: lyr-none-dot 1.1s var(--ease-soft) infinite;
+}
+.lyr__none-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.lyr__none-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes lyr-none-dot {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
 }
 
 @media (max-width: 1080px) {
@@ -1448,12 +1422,6 @@ body.is-playing .lyr__cover {
     radial-gradient(88% 66% at 50% 44%, rgba(6, 6, 10, 0.1) 0%, rgba(6, 6, 10, 0.44) 100%),
     linear-gradient(180deg, rgba(6, 6, 10, 0.42) 0%, rgba(6, 6, 10, 0.58) 100%);
 }
-html[data-theme="light"] #lyr.has-media .lyr__veil {
-  background:
-    radial-gradient(88% 66% at 50% 44%, rgba(250, 250, 253, 0.14) 0%, rgba(250, 250, 253, 0.5) 100%),
-    linear-gradient(180deg, rgba(250, 250, 253, 0.46) 0%, rgba(250, 250, 253, 0.62) 100%);
-}
-
 /* 视频/照片背景经常有很亮的区域（天空、逆光），给正文补一层软投影才读得清 */
 #lyr.has-media .lyr-line__main {
   text-shadow: 0 2px 20px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.38);
@@ -1461,10 +1429,12 @@ html[data-theme="light"] #lyr.has-media .lyr__veil {
 #lyr.has-media .lyr-line__sub {
   text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
 }
-html[data-theme="light"] #lyr.has-media .lyr-line__main {
-  text-shadow: 0 1px 14px rgba(255, 255, 255, 0.6);
+/* 浅色主题下歌词层也吃深色视觉，照片要再压深一点，白字在亮画面上才立得住 */
+html[data-theme="light"] #lyr.has-media .lyr__veil {
+  background:
+    radial-gradient(88% 66% at 50% 44%, rgba(6, 6, 10, 0.14) 0%, rgba(6, 6, 10, 0.5) 100%),
+    linear-gradient(180deg, rgba(6, 6, 10, 0.46) 0%, rgba(6, 6, 10, 0.62) 100%);
 }
-
 /* ---------- 背景选择器 ---------- */
 .lyr__top-right {
   display: flex;
@@ -1490,9 +1460,6 @@ html[data-theme="light"] #lyr.has-media .lyr-line__main {
 }
 .lyr__bgpick.is-open .lyr__bgpick-menu {
   display: block;
-}
-html[data-theme="light"] .lyr__bgpick-menu {
-  background: rgba(250, 250, 253, 0.96);
 }
 .lyr__bgpick-item {
   display: block;
@@ -1524,9 +1491,6 @@ html[data-theme="light"] .lyr__bgpick-menu {
 .lyr__bgpick-item.is-active {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--tx-1);
-}
-html[data-theme="light"] .lyr__bgpick-item:hover {
-  background: rgba(18, 21, 31, 0.06);
 }
 .lyr__bgpick-note {
   padding: 7px 10px 3px;
@@ -1596,13 +1560,6 @@ html[data-theme="light"] .lyr__bgpick-item:hover {
     radial-gradient(80% 70% at 88% 82%, color-mix(in srgb, var(--accent-2) 24%, transparent) 0%, transparent 60%),
     linear-gradient(180deg, rgba(6, 6, 10, 0.34) 0%, rgba(6, 6, 10, 0.64) 100%);
 }
-html[data-theme="light"] #lyr[data-style="classic"]:not(.has-media) .lyr__veil {
-  background:
-    radial-gradient(90% 70% at 20% 20%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 62%),
-    radial-gradient(80% 70% at 88% 82%, color-mix(in srgb, var(--accent-2) 14%, transparent) 0%, transparent 60%),
-    linear-gradient(180deg, rgba(250, 250, 253, 0.62) 0%, rgba(246, 247, 251, 0.84) 100%);
-}
-
 #lyr[data-style="classic"]:not(.has-media) .lyr__veil::before,
 #lyr[data-style="classic"]:not(.has-media) .lyr__veil::after {
   content: "";
@@ -1641,15 +1598,6 @@ html[data-theme="light"] #lyr[data-style="classic"]:not(.has-media) .lyr__veil {
   transform: rotate(-15deg) scale(1.12);
   opacity: 0.9;
 }
-html[data-theme="light"] #lyr[data-style="classic"]:not(.has-media) .lyr__veil::after {
-  background-image:
-    radial-gradient(58% 32% at 24% 34%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 70%),
-    radial-gradient(52% 28% at 76% 66%, color-mix(in srgb, var(--accent-2) 16%, transparent), transparent 72%),
-    radial-gradient(76% 76% at 50% 45%, transparent 46%, rgba(18, 21, 31, 0.1) 100%),
-    var(--lyr-grain);
-  opacity: 0.7;
-}
-
 /* ---------- P2：非当前句景深 ----------
    .lyr-line 自带 filter 过渡，切句时会跟着化开；虚化只加在非当前行。
    blur 放在有 3D 旋转的行上仍然生效：先栅格化再合成，转鼓不受影响。 */
@@ -1665,12 +1613,6 @@ html[data-theme="light"] #lyr[data-style="classic"]:not(.has-media) .lyr__veil::
     0 0 8px color-mix(in srgb, #fff 18%, transparent),
     0 0 42px color-mix(in srgb, var(--accent) 34%, transparent);
 }
-html[data-theme="light"] .lyr__stage[data-style="classic"] .lyr-line[data-state="current"] .lyr-line__main {
-  text-shadow:
-    0 0 12px rgba(255, 255, 255, 0.75),
-    0 0 40px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
 /* 当前句背后一层极淡的封面色径向光，把「在前面」的感觉补足 */
 .lyr__stage[data-style="classic"] .lyr-line[data-state="current"]::after {
   content: "";
@@ -1682,23 +1624,12 @@ html[data-theme="light"] .lyr__stage[data-style="classic"] .lyr-line[data-state=
   filter: blur(18px);
 }
 
-/* 词级填充：保留 --p 时序，只把原来的硬切改成 ±3.5% 的柔化过渡 */
-.lyr__stage[data-style="classic"] .lyr-w {
-  background-image: linear-gradient(
-    92deg,
-    var(--fill-color, #fff) 0%,
-    var(--fill-color, #fff) calc(var(--p, 0) * 100% - 3.5%),
-    var(--base-color, rgba(255, 255, 255, 0.26)) calc(var(--p, 0) * 100% + 3.5%),
-    var(--base-color, rgba(255, 255, 255, 0.26)) 100%
-  );
-}
+/* 词级填充的柔化过渡已取消：现在填充是 ::after + clip-path，
+   不再用 gradient 停靠点，硬边由 60fps 的 --p 推进自然抹平 */
 
 /* 降低扫光与发光强度，避免当前字过曝 */
 .lyr__stage[data-style="classic"] .lyr-w.is-singing {
   filter: drop-shadow(0 0 14px color-mix(in srgb, var(--accent) 46%, transparent));
-}
-.lyr__stage[data-style="classic"] .lyr-w.is-singing::after {
-  opacity: calc(var(--p, 0) * 0.34);
 }
 
 /* 动效敏感：保留静态氛围与柔化填充，去掉漂移、颗粒、虚化与背光 */
@@ -1876,4 +1807,46 @@ html[data-theme="light"] .lyr__stage[data-style="classic"] .lyr-line[data-state=
   .lyr__stage[data-style="cloud"] .lyr-line__main {
     transition: none;
   }
+}
+
+/* ============================================================
+   浅色主题下的歌词层也走深色视觉
+   全屏歌词是一块沉浸视图：白字 + 压暗的封面比墨字耐看，
+   也避免「黑字压在照片 / 模糊封面上」的脏感。主界面保持浅色。
+   这里只把歌词层用到的语义 token 换成深色一套，
+   上面那些深色规则原样生效，下面的覆盖只处理浅色主题特有的控件。
+   ============================================================ */
+html[data-theme="light"] #lyr {
+  color: var(--tx-1);
+  --tx-1: rgba(255, 255, 255, 0.92);
+  --tx-2: rgba(255, 255, 255, 0.66);
+  --tx-3: rgba(255, 255, 255, 0.48);
+  --tx-4: rgba(255, 255, 255, 0.34);
+  --glass-1: rgba(255, 255, 255, 0.04);
+  --glass-2: rgba(255, 255, 255, 0.075);
+  --glass-3: rgba(255, 255, 255, 0.11);
+  --glass-line: rgba(255, 255, 255, 0.1);
+  --glass-line-hi: rgba(255, 255, 255, 0.16);
+  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-strong: rgba(255, 255, 255, 0.14);
+  /* 浅色的 accent-text 是压深的，放到深底上会糊；换成提亮版 */
+  --accent-text: color-mix(in srgb, var(--accent) 55%, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-lift: #ffffff;
+}
+/* 浅色主题里通用图标按钮的 hover 是淡墨，在深色歌词层要换回白色微光 */
+html[data-theme="light"] #lyr .icon-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+html[data-theme="light"] #lyr .icon-btn.is-active:hover {
+  background: var(--accent-soft);
+}
+/* 取歌词/无歌词的提示卡：浅色下的玻璃卡在照片上会发白，白字就糊了，
+   这里固定成深玻璃，两种背景上都读得清 */
+html[data-theme="light"] #lyr .lyr__none-card {
+  background: linear-gradient(168deg, rgba(28, 28, 38, 0.88), rgba(14, 14, 20, 0.92));
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 20px 50px -20px rgba(0, 0, 0, 0.6);
 }

@@ -38,7 +38,7 @@ const EXT_BY_TYPE = {
 
 let root = '';
 let ready = false;
-let index = new Map(); // key -> { size, type, at }
+let index = new Map(); // key -> { size, type, at, track }
 let totalBytes = 0;
 let saveTimer = 0;
 let hits = 0; // 命中次数：只给测试和排查用，界面不展示
@@ -95,7 +95,12 @@ async function init(dir) {
     try {
       const st = await fsp.stat(file);
       if (st.size !== Number(v.size)) continue;
-      index.set(key, { size: st.size, type: v.type || 'bin', at: Number(v.at) || 0 });
+      index.set(key, {
+        size: st.size,
+        type: v.type || 'bin',
+        at: Number(v.at) || 0,
+        track: typeof v.track === 'string' ? v.track : '',
+      });
       totalBytes += st.size;
     } catch {}
   }
@@ -135,11 +140,68 @@ function lookup(url) {
   }
   // 只有真正播到了才算「最近用过」，这里不改 at，避免拖动进度条刷爆 LRU
   hits += 1;
-  return { file, size: hit.size, type: hit.type };
+  return { key, file, size: hit.size, type: hit.type };
+}
+
+/** 老缓存（升级前落的）没有 track 键：播到它时顺手补上，下次切歌就能直接命中 */
+function bindTrack(key, trackKey) {
+  if (!key || !trackKey) return;
+  const hit = index.get(key);
+  if (!hit || hit.track) return;
+  hit.track = trackKey;
+  scheduleSave();
+}
+
+/** 按缓存 key 取文件（media://cached 用） */
+function fileFor(key) {
+  if (!ready) return null;
+  const hit = index.get(key);
+  if (!hit) return null;
+  const file = path.join(root, key + '.' + hit.type);
+  try {
+    const st = fssync.statSync(file);
+    if (st.size !== hit.size) {
+      index.delete(key);
+      totalBytes -= hit.size;
+      return null;
+    }
+    return { key, file, size: hit.size, type: hit.type };
+  } catch {
+    index.delete(key);
+    totalBytes -= hit.size;
+    return null;
+  }
+}
+
+/**
+ * 按「音源 + 曲目 + 音质」查缓存。
+ * 平台每次取流都会换一条带 token 的地址，url 哈希对不上，
+ * 所以再存一份稳定的 track key，下次切歌先查这里，能直接播本地。
+ */
+function lookupTrack(trackKey) {
+  if (!ready || !trackKey) return null;
+  for (const [key, v] of index) {
+    if (v.track !== trackKey) continue;
+    const hit = fileFor(key);
+    if (!hit) continue;
+    v.at = Date.now();
+    scheduleSave();
+    hits += 1;
+    return hit;
+  }
+  return null;
 }
 
 function touch(url) {
   const key = keyOf(url);
+  const hit = index.get(key);
+  if (!hit) return;
+  hit.at = Date.now();
+  scheduleSave();
+}
+
+/** 按缓存 key 标记最近使用（media://cached 播放时用） */
+function touchKey(key) {
   const hit = index.get(key);
   if (!hit) return;
   hit.at = Date.now();
@@ -167,7 +229,7 @@ function cancelAll() {
  * 后台把整首下下来。已经有缓存、正在下、拿不到长度、太大都直接放弃。
  * 播放不受影响：这是另一条连接，和 media:// 的流互不干扰。
  */
-function prefetch(url, contentType) {
+function prefetch(url, contentType, trackKey) {
   if (!ready) return Promise.resolve(false);
   const key = keyOf(url);
   if (index.has(key) || inflight.has(key)) return Promise.resolve(false);
@@ -256,7 +318,7 @@ function prefetch(url, contentType) {
           ws.once('close', () => {
             fssync.rename(partFile, finalFile, (err) => {
               if (err) return fail(null);
-              index.set(key, { size, type: ext, at: Date.now() });
+              index.set(key, { size, type: ext, at: Date.now(), track: trackKey || '' });
               totalBytes += size;
               scheduleSave();
               spawnPrune();
@@ -319,4 +381,4 @@ async function clear() {
   return before;
 }
 
-module.exports = { init, lookup, touch, prefetch, cancelAll, stats, clear, LIMIT, keyOf };
+module.exports = { init, lookup, lookupTrack, fileFor, bindTrack, touch, touchKey, prefetch, cancelAll, stats, clear, LIMIT, keyOf };

@@ -3,6 +3,34 @@
    Liquid glass surface system, dark-first, cover-driven accent.
    ============================================================ */
 
+/* 注册成 <color> 之后，首页换封面、切主题时浏览器可以自己插值，
+   全站颜色平滑过渡，不需要 JS 逐帧改样式 */
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #7c6cff;
+}
+@property --accent-2 {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ff6ba8;
+}
+@property --accent-3 {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #4fd6ff;
+}
+@property --accent-text {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #b7aeff;
+}
+@property --accent-ink {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ffffff;
+}
+
 :root {
   /* ---- base canvas ---- */
   --bg-0: #07070a;
@@ -21,6 +49,13 @@
   --accent-2: #ff6ba8;
   --accent-3: #4fd6ff;
   --accent-ink: #ffffff;
+  /* 浅底上当文字/图标用的 accent：主题脚本会按对比度重算 */
+  --accent-text: #b7aeff;
+  /* 浅底上的淡色块（选中态、标签底），深色下就是 accent 低透明度 */
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  /* 主色向哪一边提亮：深色往白提，浅色往黑压。
+     全站 color-mix(..., white) 都改成它，浅色下才不会糊成白 */
+  --accent-lift: #ffffff;
 
   /* ---- glass layers ---- */
   --glass-1: rgba(255, 255, 255, 0.045);
@@ -38,6 +73,43 @@
   --shadow-md: 0 12px 34px -8px rgba(0, 0, 0, 0.55);
   --shadow-lg: 0 32px 80px -20px rgba(0, 0, 0, 0.72);
   --shadow-glow: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 18px 60px -18px color-mix(in srgb, var(--accent) 55%, transparent);
+
+  /* ---- 自定义背景上的压暗/提亮层 ----
+     首页卡片、列表页密度不同，用两条完整渐变而不是分别写 rgba：
+     浅色下只在顶部和底部留 scrim，中间几乎透明，才不会整屏起雾 */
+  --stage-scrim: linear-gradient(
+    180deg,
+    rgba(6, 6, 10, 0.26) 0%,
+    rgba(6, 6, 10, 0.14) 28%,
+    rgba(6, 6, 10, 0.2) 64%,
+    rgba(6, 6, 10, 0.5) 100%
+  );
+  --stage-scrim-page: linear-gradient(
+    180deg,
+    rgba(6, 6, 10, 0.4) 0%,
+    rgba(6, 6, 10, 0.28) 36%,
+    rgba(6, 6, 10, 0.34) 72%,
+    rgba(6, 6, 10, 0.66) 100%
+  );
+
+  /* ---- lyrics（四种版式共用，深浅两套） ---- */
+  --lyr-main: rgba(255, 255, 255, 0.52);
+  --lyr-main-strong: #ffffff;
+  --lyr-sub: rgba(255, 255, 255, 0.4);
+  --lyr-word-fill: #ffffff;
+  --lyr-word-base: rgba(255, 255, 255, 0.24);
+  --lyr-faint: rgba(255, 255, 255, 0.34);
+  --lyr-rule: rgba(255, 255, 255, 0.13);
+  --lyr-time: rgba(255, 255, 255, 0.34);
+  --lyr-ghost: rgba(255, 255, 255, 0.26);
+  /* 字形轮廓：深色靠暗边 + accent 光，浅色靠亮边 + 极淡的墨影。
+     只给当前句用，别整页铺光 */
+  --lyr-edge: rgba(0, 0, 0, 0.28);
+  --lyr-halo: rgba(0, 0, 0, 0.34);
+  --lyr-rim: color-mix(in srgb, var(--accent) 34%, transparent);
+  /* 节奏模式轨道：深色用亮色，浅色用压深的 accent + 深青 */
+  --rhythm-c1: var(--accent);
+  --rhythm-c2: var(--accent-3);
 
   /* ---- radii (squircle-ish) ---- */
   --r-xs: 8px;
@@ -57,6 +129,22 @@
   --dur-2: 240ms;
   --dur-3: 420ms;
   --dur-4: 660ms;
+  /* 由阻尼弹簧采样出来的 linear() 曲线：soft 过冲 5%，pop 过冲 9%。
+     只用在 transform/opacity 上，别拿去做布局动画 */
+  --spring-soft: linear(
+    0% 0%, 11.16% 4.17%, 34.22% 8.33%, 58.43% 12.5%, 78.39% 16.67%, 92.33% 20.83%,
+    100.58% 25%, 104.45% 29.17%, 105.43% 33.33%, 104.82% 37.5%, 103.57% 41.67%,
+    102.26% 45.83%, 101.17% 50%, 100.42% 54.17%, 99.97% 58.33%, 99.76% 62.5%,
+    99.71% 66.67%, 99.74% 70.83%, 99.81% 75%, 99.88% 79.17%, 99.94% 83.33%,
+    99.98% 87.5%, 100% 91.67%, 100% 100%
+  );
+  --spring-pop: linear(
+    0% 0%, 9.8% 4.17%, 31.34% 8.33%, 55.55% 12.5%, 76.91% 16.67%, 92.89% 20.83%,
+    103.02% 25%, 108.1% 29.17%, 109.48% 33.33%, 108.55% 37.5%, 106.51% 41.67%,
+    104.21% 45.83%, 102.19% 50%, 100.67% 54.17%, 99.71% 58.33%, 99.23% 62.5%,
+    99.1% 66.67%, 99.19% 70.83%, 99.38% 75%, 99.6% 79.17%, 99.79% 83.33%,
+    99.94% 87.5%, 100% 91.67%, 100% 100%
+  );
 
   /* ---- layout ---- */
   --rail-w: 232px;
@@ -80,21 +168,68 @@ html[data-theme="light"] {
   --bg-0: #eef0f5;
   --bg-1: #f5f6fa;
   --bg-2: #ffffff;
+  /* 之前漏了这一档：玻璃实心面板在浅色下会退回 #16161f，变成深灰到底白 */
+  --bg-elev: #f7f8fc;
   --tx-1: rgba(12, 14, 22, 0.94);
-  --tx-2: rgba(12, 14, 22, 0.60);
-  --tx-3: rgba(12, 14, 22, 0.38);
-  --tx-4: rgba(12, 14, 22, 0.18);
-  --glass-1: rgba(255, 255, 255, 0.55);
-  --glass-2: rgba(255, 255, 255, 0.68);
-  --glass-3: rgba(255, 255, 255, 0.82);
+  --tx-2: rgba(12, 14, 22, 0.62);
+  --tx-3: rgba(12, 14, 22, 0.48);
+  --tx-4: rgba(12, 14, 22, 0.32);
+  --glass-1: rgba(255, 255, 255, 0.5);
+  --glass-2: rgba(255, 255, 255, 0.64);
+  --glass-3: rgba(255, 255, 255, 0.8);
   --glass-line: rgba(255, 255, 255, 0.85);
   --glass-line-hi: rgba(255, 255, 255, 0.98);
+  /* 浅色下少一点模糊、多一点饱和：玻璃才像玻璃，而不是一层白雾 */
+  --glass-blur: 32px;
+  --glass-sat: 150%;
   --hairline: rgba(10, 12, 20, 0.08);
   --hairline-strong: rgba(10, 12, 20, 0.14);
   --shadow-sm: 0 2px 10px rgba(16, 20, 40, 0.08);
   --shadow-md: 0 12px 34px -10px rgba(16, 20, 40, 0.18);
   --shadow-lg: 0 32px 80px -24px rgba(16, 20, 40, 0.28);
+  --shadow-glow: 0 0 0 1px rgba(10, 12, 20, 0.04), 0 18px 50px -20px color-mix(in srgb, var(--accent) 34%, transparent);
+
+  /* 浅色 accent 默认值；主题脚本会用压深后的取色覆盖 */
+  --accent-text: #5b4bd6;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-lift: #0a0c14;
+
+  --stage-scrim: linear-gradient(
+    180deg,
+    rgba(247, 248, 252, 0.55) 0%,
+    rgba(247, 248, 252, 0.18) 26%,
+    rgba(247, 248, 252, 0.2) 68%,
+    rgba(247, 248, 252, 0.46) 100%
+  );
+  --stage-scrim-page: linear-gradient(
+    180deg,
+    rgba(247, 248, 252, 0.68) 0%,
+    rgba(247, 248, 252, 0.4) 38%,
+    rgba(247, 248, 252, 0.52) 74%,
+    rgba(247, 248, 252, 0.62) 100%
+  );
+
+  /* 歌词层两种主题共用深色视觉（白字），浅色不再覆盖 --lyr-* 一套 */
+  /* 浅色轨道压深，白线在亮背景上根本看不见 */
+  --rhythm-c1: var(--accent-text);
+  --rhythm-c2: color-mix(in srgb, var(--accent-3) 44%, #0b0e16);
   color-scheme: light;
+}
+
+/* 封面换色 / 切主题时，全站主色自己渐变过去。
+   时长由 theme.js 按「这次色差有多大」写进 --accent-dur：
+   几乎同色就 0ms 直接落位，明显换色才给长一点的插值 */
+html {
+  transition:
+    --accent var(--accent-dur, 520ms) var(--ease-soft),
+    --accent-2 var(--accent-dur, 520ms) var(--ease-soft),
+    --accent-3 var(--accent-dur, 520ms) var(--ease-soft),
+    --accent-text var(--accent-dur, 520ms) var(--ease-soft),
+    --accent-ink var(--accent-dur, 520ms) var(--ease-soft);
+}
+/* 色差可忽略、或切主题由揭示动画接管时，跳过主色插值 */
+html.accent-snap {
+  transition: none !important;
 }
 
 * {

@@ -173,6 +173,11 @@ body.is-fullscreen .top-drag {
 html[data-theme="light"] .tb-btn:hover {
   background: rgba(10, 12, 20, 0.06);
 }
+/* 浅色 hover 的权重比关闭键自己的红底高，不补一条红色反馈就没了 */
+html[data-theme="light"] .tb-btn--close:hover {
+  background: #e5484d;
+  color: #fff;
+}
 .tb-btn--win:hover {
   background: rgba(255, 255, 255, 0.09);
 }
@@ -205,6 +210,14 @@ html[data-theme="light"] .tb-btn:hover {
   border-radius: var(--r-lg);
   overflow: hidden auto;
   min-height: 0;
+  /* 侧栏条目多时能滚，但不要那条灰滑条：它压在玻璃圆角上很脏 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.rail::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 .rail__nav {
@@ -283,7 +296,7 @@ html[data-theme="light"] .tb-btn:hover {
 }
 .rail__item.is-active .ic {
   opacity: 1;
-  color: color-mix(in srgb, var(--accent) 70%, white);
+  color: var(--accent-text);
 }
 .rail__item.is-active::before {
   content: "";
@@ -449,6 +462,14 @@ html[data-theme="light"] .tb-btn:hover {
   font-style: normal;
   font-size: 11px;
   color: var(--tx-4);
+}
+
+/* 浅色下的 hover 不能再用白色半透明：亮底上等于没有反馈。
+   统一换成一层淡墨；带状态（选中/正在播/已开启）的条目排除在外，
+   否则 hover 会把 accent 底色盖掉，看起来像「选了没反应」 */
+html[data-theme="light"]
+  :is(.rail__mini, .rail__item, .folder-row, .hotword, .queue-row, .ctxmenu button, .srctab, .srcbtn.is-quiet, .srcpanel__done):not(.is-active):not(.is-current):not(.is-on):hover {
+  background: rgba(10, 12, 20, 0.06);
 }
 
 /* ==================== stage ==================== */
@@ -857,7 +878,7 @@ html[data-theme="light"] .card__reason {
 .song:hover {
   background: rgba(255, 255, 255, 0.055);
 }
-html[data-theme="light"] .song:hover {
+html[data-theme="light"] .song:not(.is-current):hover {
   background: rgba(10, 12, 20, 0.045);
 }
 .song.is-current {
@@ -931,13 +952,15 @@ html[data-theme="light"] .song:hover {
   opacity: 0.5;
 }
 html[data-theme="light"] .card__placeholder {
-  color: rgba(20, 20, 32, 0.62);
-  text-shadow: 0 1px 6px rgba(255, 255, 255, 0.5);
+  /* 浅色下原来的浅色底几乎和白玻璃同明度，字和音符都糊在底上；
+     压深一档、改用白字，占位图才有「一张图」的存在感 */
+  color: rgba(255, 255, 255, 0.95);
+  text-shadow: 0 1px 8px rgba(16, 20, 40, 0.28);
   background:
     linear-gradient(
       150deg,
-      hsl(var(--ph-h, 250) 62% 66% / 0.55),
-      hsl(calc(var(--ph-h, 250) + 36) 50% 90% / 0.6) 72%
+      hsl(var(--ph-h, 250) 54% 58% / 0.92),
+      hsl(calc(var(--ph-h, 250) + 36) 46% 42% / 0.86) 72%
     ),
     var(--glass-2);
 }
@@ -975,6 +998,15 @@ html[data-theme="light"] .card__placeholder {
   color: var(--tx-3);
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+/* 浅色下 11px 的表头与次要列在亮底上太虚，抬一档灰度 */
+html[data-theme="light"] .table th {
+  color: rgba(12, 14, 22, 0.44);
+}
+html[data-theme="light"] .song__artist,
+html[data-theme="light"] .song__album,
+html[data-theme="light"] .song__dur {
+  color: rgba(12, 14, 22, 0.54);
 }
 .song__acts {
   display: flex;
@@ -1045,7 +1077,27 @@ html[data-theme="light"] .card__placeholder {
     url("../assets/logo-sm.png") center / 58% no-repeat,
     var(--glass-2);
   box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.7), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  transition: transform var(--dur-2) var(--ease-spring);
+  transition: transform var(--dur-2) var(--ease-spring), box-shadow var(--dur-3) var(--ease-out);
+}
+/* 只有「正在播」的封面配一圈 accent 轮廓：静息时它只是一张缩略图 */
+body.is-playing .pb-cover {
+  box-shadow:
+    0 6px 18px -6px rgba(0, 0, 0, 0.7),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent),
+    0 8px 20px -10px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+html[data-theme="light"] .pb-cover {
+  box-shadow:
+    0 4px 12px -6px rgba(20, 24, 40, 0.4),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.85);
+}
+html[data-theme="light"] body.is-playing .pb-cover {
+  box-shadow:
+    0 4px 12px -6px rgba(20, 24, 40, 0.4),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.9),
+    0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent),
+    0 6px 16px -10px color-mix(in srgb, var(--accent) 34%, transparent);
 }
 .pb-cover:hover {
   transform: scale(1.04);
@@ -1119,6 +1171,14 @@ html[data-theme="light"] .card__placeholder {
   background: color-mix(in srgb, #ffb02e 14%, transparent);
   border-color: color-mix(in srgb, #ffb02e 30%, transparent);
 }
+html[data-theme="light"] .pb-quality[data-kind="lossless"] {
+  color: #8a5a00;
+  background: color-mix(in srgb, #ffb02e 18%, transparent);
+  border-color: color-mix(in srgb, #ffb02e 36%, transparent);
+}
+html[data-theme="light"] .pb-quality {
+  color: color-mix(in srgb, var(--accent-2) 58%, #0b0e16);
+}
 /* 音质徽标点得动：有档位可选时给个手型 + hover 提亮 */
 .pb-quality.is-pickable {
   cursor: pointer;
@@ -1183,6 +1243,18 @@ html[data-theme="light"] .card__placeholder {
 .pb-play:hover {
   transform: scale(1.07);
   box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.6);
+}
+/* 浅色下按钮本身就是深墨实心，外面再压黑会发脏；
+   改成贴边高光 + 轻投影，质感来自边缘而不是大阴影 */
+html[data-theme="light"] .pb-play {
+  box-shadow:
+    0 6px 16px -8px rgba(20, 24, 40, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+html[data-theme="light"] .pb-play:hover {
+  box-shadow:
+    0 10px 24px -10px rgba(20, 24, 40, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
 .pb-play:active {
   transform: scale(0.95);
@@ -1258,7 +1330,7 @@ html[data-theme="light"] .pb-track::before {
   /* 原来的近白填充在深色条上只高出一档，去掉配色后进度一眼看不出来。
      用 accent 的明暗渐变而不是两个色相：封面取色时 --accent-2 可能
      是橙绿这种反差色，横跨整条会像加载条。 */
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 78%, white), var(--accent));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 78%, var(--accent-lift)), var(--accent));
   box-shadow: 0 0 12px -3px color-mix(in srgb, var(--accent) 85%, transparent);
   pointer-events: none;
   transition: height var(--dur-1) var(--ease-out);
@@ -1433,12 +1505,19 @@ html[data-theme="light"] .pb-track::before {
   scale: 1;
 }
 
-/* 弹窗经常压在封面/视频背景上，玻璃太透会读不清；这里给一层更实的底 */
+/* 弹窗经常压在封面/视频背景上，玻璃太透会读不清；这里给一层更实的底。
+   两角再用 accent / accent-2 各染一点，面板才有「渐变」而不是一块纯色 */
 .modal.glass {
-  background: linear-gradient(168deg, rgba(30, 30, 38, 0.94) 0%, rgba(15, 15, 21, 0.965) 100%);
+  background:
+    radial-gradient(120% 90% at 8% -8%, color-mix(in srgb, var(--accent) 20%, transparent) 0%, transparent 58%),
+    radial-gradient(90% 80% at 98% 106%, color-mix(in srgb, var(--accent-2) 13%, transparent) 0%, transparent 58%),
+    linear-gradient(168deg, rgba(30, 30, 40, 0.95) 0%, rgba(14, 14, 20, 0.97) 100%);
 }
 html[data-theme="light"] .modal.glass {
-  background: linear-gradient(168deg, rgba(252, 252, 254, 0.95) 0%, rgba(243, 244, 249, 0.97) 100%);
+  background:
+    radial-gradient(120% 90% at 8% -8%, color-mix(in srgb, var(--accent) 17%, transparent) 0%, transparent 58%),
+    radial-gradient(90% 80% at 98% 106%, color-mix(in srgb, var(--accent-2) 12%, transparent) 0%, transparent 58%),
+    linear-gradient(168deg, rgba(252, 250, 255, 0.98) 0%, rgba(238, 242, 250, 0.99) 100%);
 }
 
 /* 设置面板的滚动条要贴边：把 modal 自己的右侧内边距让出来，
@@ -1525,11 +1604,22 @@ html[data-theme="light"] .modal.glass {
 .switch:active {
   scale: 0.96;
 }
+html[data-theme="light"] .switch {
+  background: rgba(10, 12, 20, 0.14);
+}
+/* 浅色基础规则比 .switch.is-on 多一个 html[data-theme] 的权重，
+   不补这一条，「开」状态在浅色下会一直是灰的 */
+html[data-theme="light"] .switch.is-on {
+  background: var(--accent);
+}
+html[data-theme="light"] .switch::after {
+  box-shadow: 0 1px 4px rgba(16, 20, 40, 0.28);
+}
 
 /* 播放条右侧的开关按钮（队列 / 悬浮窗）共用 */
 .icon-btn.is-active {
-  color: color-mix(in srgb, var(--accent) 72%, white);
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
 }
 
 /* ---------------- settings panel ---------------- */
@@ -1603,6 +1693,14 @@ html[data-theme="light"] .modal.glass {
   /* 这里显式常显：glass.css 那个只在悬停时露头 */
   opacity: 1;
   cursor: grab;
+}
+/* 浅色下滑槽右侧的白 16% 在白面板上等于没有，换成深色淡轨 */
+html[data-theme="light"] .settings input[type="range"].slider {
+  background: linear-gradient(
+    to right,
+    var(--accent) var(--fill, 50%),
+    rgba(10, 12, 20, 0.14) var(--fill, 50%)
+  );
 }
 .set-hint {
   margin-top: 14px;
@@ -1714,10 +1812,16 @@ html[data-theme="light"] .modal.glass {
   flex: none;
 }
 .field input {
-  width: 190px;
-  font-size: 12.5px;
+  /* 音乐库页的搜索框：190px 只够放半句歌名，这里给到 320px */
+  width: 320px;
+  font-size: 13px;
   color: var(--tx-1);
   background: transparent;
+}
+@media (max-width: 1120px) {
+  .field input {
+    width: 230px;
+  }
 }
 .field input::placeholder {
   color: var(--tx-4);
@@ -1762,7 +1866,7 @@ html[data-theme="light"] .modal.glass {
 .dropveil__card .ic {
   width: 46px;
   height: 46px;
-  color: color-mix(in srgb, var(--accent) 70%, white);
+  color: var(--accent-text);
 }
 .dropveil__title {
   font-size: 17px;
@@ -2367,22 +2471,30 @@ body.has-app-bg .stage {
   object-fit: cover;
   display: block;
 }
-/* 首页卡片是玻璃的，底下压一层很薄的遮罩，文字才不会跟壁纸打架 */
+/* 首页卡片是玻璃的，底下压一层很薄的遮罩，文字才不会跟壁纸打架。
+   深浅两套渐变写在 tokens 里：浅色只压顶部和底部，中间几乎透明，
+   自定义背景才不会整屏糊成一层白雾 */
 .stage-bg::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(6, 6, 10, 0.26) 0%, rgba(6, 6, 10, 0.5) 100%);
+  background: var(--stage-scrim);
 }
-html[data-theme="light"] .stage-bg::after {
-  background: linear-gradient(180deg, rgba(246, 247, 251, 0.3) 0%, rgba(246, 247, 251, 0.56) 100%);
-}
-/* 非首页的列表/表格更密，背景再压暗一档，保证歌名和专辑列可读 */
+/* 非首页的列表/表格更密，背景再压一档，保证歌名和专辑列可读 */
 body[data-view]:not([data-view="home"]) .stage-bg::after {
-  background: linear-gradient(180deg, rgba(6, 6, 10, 0.4) 0%, rgba(6, 6, 10, 0.66) 100%);
+  background: var(--stage-scrim-page);
 }
-html[data-theme="light"] body[data-view]:not([data-view="home"]) .stage-bg::after {
-  background: linear-gradient(180deg, rgba(246, 247, 251, 0.44) 0%, rgba(246, 247, 251, 0.68) 100%);
+/* 自定义照片/视频当背景时，浅色主题还要再减两层雾：
+   aurora 光斑与灰蓝暗角在大图上会显得脏，玻璃也降模糊、提饱和 */
+html[data-theme="light"] body.has-app-bg .aurora__blob {
+  opacity: 0.1;
+}
+html[data-theme="light"] body.has-app-bg .vignette {
+  background: radial-gradient(120% 90% at 50% 0%, transparent 58%, rgba(120, 130, 160, 0.1) 100%);
+}
+html[data-theme="light"] body.has-app-bg .glass {
+  --glass-blur: 24px;
+  --glass-sat: 185%;
 }
 
 /* ---------- 设置里的三选一分段 ---------- */
@@ -2417,7 +2529,7 @@ html[data-theme="light"] body[data-view]:not([data-view="home"]) .stage-bg::afte
 html[data-theme="light"] .seg {
   background: rgba(18, 21, 31, 0.04);
 }
-html[data-theme="light"] .seg__btn:hover {
+html[data-theme="light"] .seg__btn:not(.is-active):hover {
   background: rgba(18, 21, 31, 0.06);
 }
 .set-note {
@@ -2536,7 +2648,7 @@ html[data-theme="light"] .bglib-panel {
   color: var(--accent-ink);
 }
 .bglib__act.is-primary:hover {
-  background: color-mix(in srgb, var(--accent) 86%, white);
+  background: color-mix(in srgb, var(--accent) 86%, var(--accent-lift));
 }
 .bglib__act.is-ghost {
   background: none;
@@ -3083,7 +3195,7 @@ html[data-theme="light"] .srcpanel__card {
   color: #ff8f8f;
 }
 .srccard__state.is-ok {
-  color: color-mix(in srgb, var(--accent) 78%, #fff 22%);
+  color: color-mix(in srgb, var(--accent) 78%, var(--accent-lift) 22%);
 }
 .srccard__steps {
   margin-top: 12px;
@@ -3131,7 +3243,7 @@ html[data-theme="light"] .srcpanel__card {
   padding: 2px 8px;
   border-radius: var(--r-xs);
   background: color-mix(in srgb, var(--brand) 22%, transparent);
-  color: color-mix(in srgb, var(--brand) 62%, #fff 38%);
+  color: color-mix(in srgb, var(--brand) 62%, var(--accent-lift) 38%);
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -3217,7 +3329,7 @@ html[data-theme="light"] .srcpanel__card {
 .srcbtn.is-on {
   background: transparent;
   border-color: color-mix(in srgb, var(--brand) 60%, transparent);
-  color: color-mix(in srgb, var(--brand) 70%, #fff 30%);
+  color: color-mix(in srgb, var(--brand) 70%, var(--accent-lift) 30%);
   opacity: 1;
 }
 .srcbtn:disabled {
@@ -3412,3 +3524,55 @@ html[data-theme="light"] .srcpanel__card {
 .btn--back:hover {
   color: var(--tx-1);
 }
+
+/* ==================== 动效 ====================
+   全部只碰 transform / opacity / color：
+   1) 换封面取色由 tokens.css 里的 @property 颜色插值负责，这里不用管；
+   2) 切主题走 View Transitions（app.js），这里是那层交叉淡入的时长；
+   3) 按压统一成一次轻弹，弹簧曲线用 tokens 里采样的 linear()。 */
+/* 主题切换：从触发点（标题栏/歌词页那枚主题键）圆形揭示。
+   old 保持静止、new 用 clip-path 从按钮扩到最远角，
+   不存在两层各 50% 叠加的「中间灰」。半径和时长由 app.js 按距离算。 */
+::view-transition-old(root) {
+  animation: none;
+  opacity: 1;
+  mix-blend-mode: normal;
+}
+::view-transition-new(root) {
+  animation: vt-reveal var(--vt-dur, 480ms) var(--ease-out) both;
+  mix-blend-mode: normal;
+}
+@keyframes vt-reveal {
+  from {
+    clip-path: circle(0 at var(--vt-x, 50%) var(--vt-y, 0));
+  }
+  to {
+    clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 0));
+  }
+}
+
+.tb-btn:active,
+.icon-btn:active,
+.island__btn:active,
+.chip:active,
+.btn:active,
+.seg__btn:active,
+.bglib__act:active {
+  transform: scale(0.955);
+  transition-duration: 160ms;
+  transition-timing-function: var(--spring-pop);
+}
+
+.card:active {
+  transform: translateY(-1px) scale(0.988);
+  transition-duration: 160ms;
+  transition-timing-function: var(--spring-pop);
+}
+
+/* 播放条封面点下去也回弹一下，和大按钮同一手感 */
+.pb-cover:active {
+  transform: scale(0.97);
+  transition-duration: 160ms;
+  transition-timing-function: var(--spring-pop);
+}
+
