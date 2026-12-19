@@ -73,10 +73,17 @@ const api = {
   lyricsPickBg: () => ipcRenderer.invoke('lyrics:pickBg'),
   // 播放前查一下这首歌有没有本地缓存（命中返回 media://cached?...）
   mediaCachedUrl: (q) => ipcRenderer.invoke('media:cachedUrl', q),
-  // 离线下载：整首落盘 / 列表 / 删除
+  // 离线下载：整首落盘 / 列表 / 删除 / 队列
   mediaDownload: (song) => ipcRenderer.invoke('media:download', song),
+  mediaDownloads: () => ipcRenderer.invoke('media:downloads'),
+  mediaDownloadRetry: (id) => ipcRenderer.invoke('media:downloadRetry', id),
   mediaList: () => ipcRenderer.invoke('media:list'),
   mediaRemove: (key) => ipcRenderer.invoke('media:remove', key),
+  onMediaDownloads: (cb) => {
+    const fn = (_e, list) => cb(list);
+    ipcRenderer.on('media:downloads', fn);
+    return () => ipcRenderer.removeListener('media:downloads', fn);
+  },
   onMediaCleared: (cb) => {
     const fn = () => cb();
     ipcRenderer.on('media:cleared', fn);
@@ -266,6 +273,15 @@ const api = {
     setCloseToTray: (on) => ipcRenderer.invoke('app:setCloseToTray', on),
     checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
     openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
+    downloadUpdate: (info) => ipcRenderer.invoke('app:downloadUpdate', info),
+    installUpdate: () => ipcRenderer.invoke('app:installUpdate'),
+    updateState: () => ipcRenderer.invoke('app:updateState'),
+    onUpdateState: (cb) => {
+      const fn = (_e, s) => cb(s);
+      ipcRenderer.on('update:state', fn);
+      return () => ipcRenderer.removeListener('update:state', fn);
+    },
+    setShortcuts: (cfg) => ipcRenderer.invoke('app:setShortcuts', cfg),
     onCmd: (cb) => {
       const fn = (_e, cmd) => cb(cmd);
       ipcRenderer.on('app:cmd', fn);

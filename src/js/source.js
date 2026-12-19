@@ -616,7 +616,7 @@
   }
   if (api && api.onMediaCleared) api.onMediaCleared(dropCachedUrls);
 
-  /** 手动下载一首在线歌曲：走宿主 media:download，完成后下次播放直接读本地 */
+  /** 手动下载一首在线歌曲：加入宿主的下载队列，进度与完成由主窗口统一通知 */
   async function download(track) {
     if (!track || !track.isRemote) {
       MU.island.notify('本地歌曲本来就在硬盘上', 'info');
@@ -628,7 +628,6 @@
     }
     const title = track.title || track.name || '这首歌';
     const quality = qualityOf(track.sourceId);
-    MU.island.notify('开始下载《' + title + '》', 'download');
     try {
       const res = await api.mediaDownload({
         sourceId: track.sourceId,
@@ -643,8 +642,7 @@
         MU.island.notify('下载失败：' + ((res && res.error) || '未知错误'), 'error');
         return;
       }
-      MU.island.notify(res.cached ? '这首已经在本地了' : '《' + title + '》已下载', 'done');
-      MU.bus.emit('media:cached');
+      MU.island.notify(res.duplicate ? '这首已经在下载队列里' : '已加入下载《' + title + '》', 'download');
     } catch (err) {
       MU.island.notify('下载失败：' + ((err && err.message) || '未知错误'), 'error');
     }

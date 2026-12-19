@@ -42,6 +42,7 @@
     bindDesktopLyric();
     bindSleepTimer();
     bindAppShell();
+    bindDownloads();
     bindRail();
     bindScrollbarHint();
     bindVisibilityMode();
@@ -1075,12 +1076,138 @@
     if (!api || !api.app) return;
     // 设置里开了「关闭时留在托盘」，要把这个选择同步给主进程
     api.app.setCloseToTray(!!MU.state.closeToTray).catch(() => {});
+    // 上次开着的全局快捷键，启动时重新注册
+    applyShortcuts(true);
     // 托盘菜单里的播放控制：和悬浮窗一样转发到同一份播放状态
     api.app.onCmd((cmd) => {
       if (!cmd) return;
       if (cmd === 'toggle') MU.player.toggle();
       else if (cmd === 'prev') MU.player.prev();
       else if (cmd === 'next') MU.player.next();
+    });
+  }
+
+  /* ==================== 全局快捷键 ==================== */
+  const SHORTCUT_LABELS = { playPause: '播放/暂停', prev: '上一首', next: '下一首', showMain: '显示主窗口' };
+
+  function shortcutCfg() {
+    const d = MU.state.shortcuts || {};
+    return {
+      on: !!d.on,
+      playPause: d.playPause || '',
+      prev: d.prev || '',
+      next: d.next || '',
+      showMain: d.showMain || '',
+    };
+  }
+
+  /** 把当前配置交给主进程重新注册；silent=true 时失败不打扰（启动时用） */
+  function applyShortcuts(silent) {
+    if (!api || !api.app || !api.app.setShortcuts) return Promise.resolve(null);
+    return api.app
+      .setShortcuts(shortcutCfg())
+      .then((r) => {
+        if (!silent && r && r.failed && r.failed.length) {
+          MU.island.notify('快捷键被占用：' + r.failed.map((k) => SHORTCUT_LABELS[k] || k).join('、'), 'error');
+        }
+        return r;
+      })
+      .catch(() => null);
+  }
+
+  /** 把按键事件拼成 Electron accelerator；必须带修饰键 */
+  function accelFromEvent(e) {
+    const mods = [];
+    if (e.ctrlKey) mods.push('Ctrl');
+    if (e.altKey) mods.push('Alt');
+    if (e.shiftKey) mods.push('Shift');
+    if (e.metaKey) mods.push('Super');
+    if (!mods.length) return '';
+    let key = '';
+    if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3);
+    else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+    else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.code)) key = e.code;
+    else if (e.code === 'Space') key = 'Space';
+    else if (e.code === 'ArrowLeft') key = 'Left';
+    else if (e.code === 'ArrowRight') key = 'Right';
+    else if (e.code === 'ArrowUp') key = 'Up';
+    else if (e.code === 'ArrowDown') key = 'Down';
+    else if (e.code === 'Enter') key = 'Enter';
+    else if (e.code === 'Slash') key = '/';
+    else if (e.code === 'Comma') key = ',';
+    else if (e.code === 'Period') key = '.';
+    else if (e.code === 'Semicolon') key = ';';
+    else if (e.code === 'Quote') key = "'";
+    else if (e.code === 'Backquote') key = '`';
+    else if (e.code === 'Minus') key = '-';
+    else if (e.code === 'Equal') key = '=';
+    else if (e.code === 'BracketLeft') key = '[';
+    else if (e.code === 'BracketRight') key = ']';
+    else if (e.code === 'Backslash') key = '\\';
+    if (!key) return '';
+    return mods.concat(key).join('+');
+  }
+
+  /** 点一下按钮进入录制；Esc 取消，Backspace 清空 */
+  function captureShortcut(btn, key) {
+    if (btn.classList.contains('is-recording')) return;
+    const old = btn.textContent;
+    btn.classList.add('is-recording');
+    btn.textContent = '按下组合键…';
+
+    const finish = (text) => {
+      document.removeEventListener('keydown', onKey, true);
+      btn.classList.remove('is-recording');
+      btn.textContent = text;
+    };
+    const onKey = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        finish(old);
+        return;
+      }
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        MU.state.shortcuts = Object.assign(shortcutCfg(), { [key]: '' });
+        MU.store.save();
+        applyShortcuts();
+        finish('未设置');
+        return;
+      }
+      const accel = accelFromEvent(e);
+      if (!accel) {
+        btn.textContent = '需要 Ctrl / Alt / Win';
+        return;
+      }
+      MU.state.shortcuts = Object.assign(shortcutCfg(), { [key]: accel });
+      MU.store.save();
+      applyShortcuts().then((r) => {
+        if (r && r.failed && r.failed.indexOf(key) >= 0) {
+          MU.island.notify((SHORTCUT_LABELS[key] || key) + ' 的快捷键被占用', 'error');
+        }
+      });
+      finish(accel);
+    };
+    document.addEventListener('keydown', onKey, true);
+  }
+
+  const dlStates = new Map(); // jobId -> state（只用来判断状态跳变）
+
+  function bindDownloads() {
+    if (!api || !api.onMediaDownloads) return;
+    api.onMediaDownloads((list) => {
+      const arr = Array.isArray(list) ? list : [];
+      for (const j of arr) {
+        const before = dlStates.get(j.id);
+        if (before !== j.state) {
+          if (before && j.state === 'done') MU.island.notify('《' + j.title + '》已下载', 'done');
+          else if (before && j.state === 'failed') {
+            MU.island.notify('《' + j.title + '》下载失败：' + (j.error || '未知错误'), 'error');
+          }
+        }
+        dlStates.set(j.id, j.state);
+      }
+      MU.bus.emit('media:downloads', arr);
     });
   }
 
@@ -1367,6 +1494,42 @@
     eqRow.appendChild(eqRight);
     body.appendChild(eqRow);
 
+    /* 全局快捷键 */
+    const scCfg = shortcutCfg();
+    const scRow = U.el('div', { class: 'modal__row' });
+    const scLeft = U.el('div');
+    scLeft.appendChild(U.el('div', { text: '全局快捷键' }));
+    scLeft.appendChild(U.el('small', { text: '在任何窗口下都能控制播放；和系统冲突的组合会注册失败' }));
+    scRow.appendChild(scLeft);
+    const scSw = switchEl(scCfg.on, (v) => {
+      MU.store.set('shortcuts', Object.assign(shortcutCfg(), { on: !!v }), true);
+      applyShortcuts();
+    });
+    scRow.appendChild(scSw.el);
+    body.appendChild(scRow);
+
+    for (const item of [
+      { key: 'playPause', label: '播放 / 暂停' },
+      { key: 'prev', label: '上一首' },
+      { key: 'next', label: '下一首' },
+      { key: 'showMain', label: '显示主窗口' },
+    ]) {
+      const row = U.el('div', { class: 'modal__row' });
+      const left = U.el('div');
+      left.appendChild(U.el('div', { text: item.label }));
+      row.appendChild(left);
+      const btn = U.el('button', { class: 'sc-capture', type: 'button', text: scCfg[item.key] || '未设置' });
+      btn.addEventListener('click', () => captureShortcut(btn, item.key));
+      row.appendChild(btn);
+      body.appendChild(row);
+    }
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: '点按钮后按下组合键即可修改；Esc 取消，Backspace 清空。必须带 Ctrl / Alt / Win 至少一个修饰键。',
+      })
+    );
+
     /* ---------------- 歌词页 / 全局背景 ---------------- */
     body.appendChild(U.el('div', { class: 'set-sec__title', text: '歌词页' }));
 
@@ -1605,21 +1768,104 @@
           '当前版本 ' +
           r.current +
           (r.published ? ' · 发布于 ' + String(r.published).slice(0, 10) : '') +
-          '。安装包未签名，所以不会在后台静默替换，确认后到 GitHub Releases 下载。',
+          '。安装包未签名，不会在后台静默替换；点「下载并安装」会下载好后启动安装程序。',
       })
     );
     if (r.name) body.appendChild(U.el('div', { class: 'update-name', text: r.name }));
+
+    const prog = U.el('div', { class: 'update-prog' });
+    prog.hidden = true;
+    const bar = U.el('div', { class: 'update-bar' });
+    const fill = U.el('i');
+    bar.appendChild(fill);
+    const ptext = U.el('div', { class: 'update-pct', text: '' });
+    prog.append(bar, ptext);
+    body.appendChild(prog);
+
     const row = U.el('div', { class: 'modal__foot' });
     const later = U.el('button', { class: 'btn', text: '稍后' });
     later.addEventListener('click', () => MU.bus.emit('ui:modalClose'));
-    const go = U.el('button', { class: 'btn btn--primary', text: '前往 GitHub 下载' });
-    go.addEventListener('click', () => {
-      MU.bus.emit('ui:modalClose');
+    const gh = U.el('button', { class: 'btn', text: '前往 GitHub' });
+    gh.addEventListener('click', () => {
       if (r.url && api && api.app) api.app.openExternal(r.url);
     });
-    row.append(later, go);
+    const main = U.el('button', { class: 'btn btn--primary', text: r.assetUrl ? '下载并安装' : '前往 GitHub 下载' });
+    row.append(later, gh, main);
     body.appendChild(row);
     MU.bus.emit('ui:modal', { content: body });
+
+    let lastState = '';
+    const paintProgress = (s) => {
+      prog.hidden = false;
+      const pct = s.total ? Math.min(100, (s.received / s.total) * 100) : 0;
+      fill.style.width = pct.toFixed(1) + '%';
+      ptext.textContent = '下载中 ' + Math.round(pct) + '% · ' + U.fmtSize(s.received) + (s.total ? ' / ' + U.fmtSize(s.total) : '');
+      main.disabled = true;
+      main.textContent = '下载中…';
+    };
+
+    const tick = async () => {
+      if (!body.isConnected) {
+        clearInterval(timer);
+        return;
+      }
+      if (!api || !api.app || !api.app.updateState) return;
+      let s;
+      try {
+        s = await api.app.updateState();
+      } catch {
+        return;
+      }
+      if (!s || !s.state || s.state === 'idle') return;
+      if (s.state === 'downloading') {
+        paintProgress(s);
+        return;
+      }
+      if (s.state === lastState) return;
+      lastState = s.state;
+      if (s.state === 'ready') {
+        prog.hidden = false;
+        fill.style.width = '100%';
+        ptext.textContent = '安装包已就绪 · ' + U.fmtSize(s.received || 0);
+        main.disabled = false;
+        main.textContent = '立即安装并退出';
+        main.dataset.ready = '1';
+      } else if (s.state === 'failed') {
+        prog.hidden = true;
+        main.disabled = false;
+        main.textContent = '重试下载';
+        delete main.dataset.ready;
+        MU.island.notify('更新下载失败：' + (s.error || '未知错误'), 'error');
+      }
+    };
+    const timer = setInterval(tick, 400);
+
+    main.addEventListener('click', async () => {
+      if (!api || !api.app) return;
+      if (main.dataset.ready === '1') {
+        const res = await api.app.installUpdate();
+        if (!res || !res.ok) MU.island.notify('安装启动失败：' + ((res && res.error) || '未知错误'), 'error');
+        return;
+      }
+      if (!r.assetUrl) {
+        if (r.url) api.app.openExternal(r.url);
+        return;
+      }
+      main.disabled = true;
+      main.textContent = '准备下载…';
+      prog.hidden = false;
+      fill.style.width = '0%';
+      ptext.textContent = '连接下载地址…';
+      const res = await api.app.downloadUpdate({ url: r.assetUrl, latest: r.latest, size: r.assetSize });
+      if (!res || !res.ok) {
+        main.disabled = false;
+        main.textContent = '重试下载';
+        prog.hidden = true;
+        MU.island.notify('更新下载失败：' + ((res && res.error) || '未知错误'), 'error');
+        return;
+      }
+      paintProgress(res.state);
+    });
   }
 
   /* ---------------- 离线歌曲管理 ---------------- */
@@ -1632,6 +1878,9 @@
     body.appendChild(U.el('div', { class: 'modal__title', text: '离线歌曲' }));
     const sub = U.el('div', { class: 'set-hint', text: '读取中…' });
     body.appendChild(sub);
+    const jobsBox = U.el('div', { class: 'dl-jobs' });
+    jobsBox.hidden = true;
+    body.appendChild(jobsBox);
     const list = U.el('div', { class: 'offline-list' });
     body.appendChild(list);
     const foot = U.el('div', { class: 'modal__foot' });
@@ -1641,7 +1890,7 @@
     body.appendChild(foot);
     MU.bus.emit('ui:modal', { content: body });
 
-    const paint = async () => {
+    const paintList = async () => {
       let r;
       try {
         r = await api.mediaList();
@@ -1675,14 +1924,76 @@
             await api.mediaRemove(it.key);
             MU.island.notify('已删除离线歌曲', 'info');
           } catch {}
-          await paint();
+          await paintList();
           if (onChanged) onChanged();
         });
         row.appendChild(del);
         list.appendChild(row);
       }
     };
-    paint();
+
+    /** 下载中的任务：只重画这一块，列表里的删除按钮不会被刷新打断 */
+    const paintJobs = async () => {
+      if (!api.mediaDownloads) return 0;
+      let jobs = [];
+      try {
+        jobs = await api.mediaDownloads();
+      } catch {
+        return 0;
+      }
+      const active = (jobs || []).filter((j) => j.state === 'queued' || j.state === 'downloading' || j.state === 'failed');
+      jobsBox.hidden = active.length === 0;
+      if (!active.length) {
+        jobsBox.replaceChildren();
+        return 0;
+      }
+      const frag = document.createDocumentFragment();
+      for (const j of active) {
+        const row = U.el('div', { class: 'dl-job' });
+        const head = U.el('div', { class: 'dl-job__head' });
+        head.appendChild(U.el('span', { class: 'dl-job__title truncate', text: j.title }));
+        const pct = j.state === 'failed' ? 0 : j.total ? Math.min(1, j.received / j.total) : 0;
+        const right = j.state === 'failed' ? '失败' : j.state === 'queued' ? '排队中' : Math.round(pct * 100) + '%';
+        head.appendChild(U.el('span', { class: 'dl-job__pct', text: right }));
+        row.appendChild(head);
+        const bar = U.el('div', { class: 'dl-bar' });
+        const fill = U.el('i');
+        fill.style.width = (j.state === 'failed' ? 100 : pct * 100) + '%';
+        if (j.state === 'failed') fill.classList.add('is-failed');
+        bar.appendChild(fill);
+        row.appendChild(bar);
+        if (j.state === 'failed') {
+          const line = U.el('div', { class: 'dl-job__err' });
+          line.appendChild(U.el('span', { class: 'truncate', text: j.error || '下载失败' }));
+          const retry = U.el('button', { class: 'dl-job__retry', text: '重试' });
+          retry.addEventListener('click', async () => {
+            retry.disabled = true;
+            try {
+              await api.mediaDownloadRetry(j.id);
+            } catch {}
+            paintJobs();
+          });
+          line.appendChild(retry);
+          row.appendChild(line);
+        }
+        frag.appendChild(row);
+      }
+      jobsBox.replaceChildren(frag);
+      return active.length;
+    };
+
+    await paintList();
+    let lastActive = await paintJobs();
+    const timer = setInterval(async () => {
+      if (!body.isConnected) {
+        clearInterval(timer);
+        return;
+      }
+      const n = await paintJobs();
+      // 所有任务结束：把刚下完的歌补进离线列表
+      if (lastActive > 0 && n === 0) await paintList();
+      lastActive = n;
+    }, 800);
   }
 
   function bindMini() {

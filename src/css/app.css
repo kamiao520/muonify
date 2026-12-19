@@ -3812,3 +3812,133 @@ html[data-theme="light"] .srcpanel__card {
   opacity: 1;
   cursor: grab;
 }
+
+/* ==================== 下载任务 ==================== */
+.dl-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 10px;
+}
+.dl-job {
+  padding: 9px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--glass-1);
+}
+.dl-job__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.dl-job__title {
+  min-width: 0;
+  color: var(--tx-1);
+}
+.dl-job__pct {
+  flex: none;
+  color: var(--tx-2);
+  font-size: 11.5px;
+  font-family: var(--font-num);
+}
+.dl-bar {
+  height: 4px;
+  margin-top: 7px;
+  border-radius: 2px;
+  background: var(--hairline);
+  overflow: hidden;
+}
+.dl-bar i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+.dl-bar i.is-failed {
+  background: #ff6b6b;
+}
+.dl-job__err {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: #e06c6c;
+}
+.dl-job__retry {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--tx-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.dl-job__retry:hover {
+  color: var(--tx-1);
+  border-color: var(--hairline-strong);
+}
+
+/* ==================== 快捷键录制 ==================== */
+.sc-capture {
+  flex: none;
+  min-width: 150px;
+  padding: 6px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--glass-1);
+  color: var(--tx-1);
+  font-size: 12px;
+  font-family: var(--font-num);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--dur-1), color var(--dur-1), background var(--dur-1);
+}
+.sc-capture:hover {
+  border-color: var(--hairline-strong);
+}
+.sc-capture.is-recording {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  animation: sc-pulse 0.9s ease-in-out infinite alternate;
+}
+@keyframes sc-pulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.55;
+  }
+}
+
+/* ==================== 更新下载进度 ==================== */
+.update-prog {
+  margin-top: 12px;
+}
+.update-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--hairline);
+  overflow: hidden;
+}
+.update-bar i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 0.25s linear;
+}
+.update-pct {
+  margin-top: 6px;
+  color: var(--tx-3);
+  font-size: 11.5px;
+  font-family: var(--font-num);
+}

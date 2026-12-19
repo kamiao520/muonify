@@ -230,7 +230,7 @@ function cancelAll() {
  * 后台把整首下下来。已经有缓存、正在下、拿不到长度、太大都直接放弃。
  * 播放不受影响：这是另一条连接，和 media:// 的流互不干扰。
  */
-function prefetch(url, contentType, trackKey, meta) {
+function prefetch(url, contentType, trackKey, meta, onProgress) {
   if (!ready) return Promise.resolve(false);
   const key = keyOf(url);
   if (index.has(key) || inflight.has(key)) return Promise.resolve(false);
@@ -295,7 +295,23 @@ function prefetch(url, contentType, trackKey, meta) {
         const entry = inflight.get(key);
         if (entry) entry.ws = ws;
 
+        /* 进度只用于界面：200ms 一次，别让每块数据都触发一次 IPC */
         let written = 0;
+        let lastReport = 0;
+        const report = () => {
+          if (typeof onProgress !== 'function') return;
+          const now = Date.now();
+          if (now - lastReport < 200) return;
+          lastReport = now;
+          try {
+            onProgress(written, size);
+          } catch {}
+        };
+        if (typeof onProgress === 'function') {
+          try {
+            onProgress(0, size);
+          } catch {}
+        }
         ws.on('error', () => {
           res.destroy();
           fail(ws);
@@ -307,6 +323,7 @@ function prefetch(url, contentType, trackKey, meta) {
           } catch {
             res.destroy();
           }
+          report();
         });
         res.on('end', () => {
           if (written !== size) return fail(ws);
@@ -330,6 +347,11 @@ function prefetch(url, contentType, trackKey, meta) {
               totalBytes += size;
               scheduleSave();
               spawnPrune();
+              if (typeof onProgress === 'function') {
+                try {
+                  onProgress(size, size);
+                } catch {}
+              }
               done(true);
             });
           });

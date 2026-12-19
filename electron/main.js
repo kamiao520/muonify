@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const fssync = require('node:fs');
 const { Readable } = require('node:stream');
+const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { PartyServer } = require('./party-server');
 const { KugouParty } = require('./kugou-party');
@@ -1491,21 +1492,97 @@ ipcMain.handle('media:cachedUrl', async (_e, q) => {
   return hit ? 'media://cached?k=' + encodeURIComponent(hit.key) : '';
 });
 
-/* 手动下载一首：取流后整首落盘，和播放时的后台缓存共用一套索引。
+/* ---------------- 下载队列 ----------------
+   并发 2 路，进度节流回推；失败留在列表里可以重试。
    prefetch 失败会自己删掉 .part（见 media-cache.js fail()），不会留半截文件。 */
-ipcMain.handle('media:download', async (_e, song) => {
+const DL_MAX = 2;
+const downloadJobs = new Map(); // id -> job
+const dlQueue = [];
+let dlRunning = 0;
+let dlSeq = 0;
+
+function dlSnapshot(job) {
+  return {
+    id: job.id,
+    title: job.title,
+    artist: job.artist,
+    quality: job.quality,
+    state: job.state,
+    received: job.received || 0,
+    total: job.total || 0,
+    error: job.error || '',
+    key: job.key || '',
+    at: job.at || 0,
+  };
+}
+
+function emitDownloads() {
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('media:downloads', Array.from(downloadJobs.values()).map(dlSnapshot));
+  }
+}
+
+/** 已完成/失败的只留最近 30 条，别让内存里的任务表无限长 */
+function pruneDownloadJobs() {
+  const list = Array.from(downloadJobs.values()).filter((j) => j.state === 'done' || j.state === 'failed');
+  if (list.length <= 30) return;
+  list.sort((a, b) => (a.at || 0) - (b.at || 0));
+  for (const job of list.slice(0, list.length - 30)) downloadJobs.delete(job.id);
+}
+
+function enqueueDownload(song) {
+  const job = {
+    id: 'dl' + ++dlSeq,
+    song,
+    title: song.title || '未知歌曲',
+    artist: song.artist || '',
+    quality: song.quality || '',
+    state: 'queued',
+    received: 0,
+    total: 0,
+    error: '',
+    key: '',
+    at: Date.now(),
+  };
+  downloadJobs.set(job.id, job);
+  dlQueue.push(job);
+  pruneDownloadJobs();
+  emitDownloads();
+  pumpDownloads();
+  return job;
+}
+
+function pumpDownloads() {
+  while (dlRunning < DL_MAX && dlQueue.length) {
+    const job = dlQueue.shift();
+    if (!job || job.state !== 'queued') continue;
+    runDownload(job);
+  }
+}
+
+async function runDownload(job) {
+  dlRunning += 1;
+  job.state = 'downloading';
+  emitDownloads();
+  const song = job.song || {};
   try {
-    if (!song || !song.sourceId || !song.id) return { ok: false, error: '缺少曲目信息' };
     if (mediaReady) await mediaReady;
     if (!sources.sources.size) await sources.loadAll();
     const quality = song.quality || '';
     const trackKey = `${song.sourceId}:${song.id}:${quality}`;
     const hit = mediaCache.lookupTrack(trackKey);
-    if (hit) return { ok: true, cached: true, key: hit.key, bytes: hit.size };
+    if (hit) {
+      job.state = 'done';
+      job.key = hit.key;
+      job.received = hit.size;
+      job.total = hit.size;
+      job.at = Date.now();
+      return;
+    }
 
     // getUrl 回 { url, quality, bitrate, format, size, trial }
     const out = await sources.getUrl(song.sourceId, { id: song.id, title: song.title, raw: song.raw }, quality);
-    if (!out || !out.url) return { ok: false, error: '取流失败' };
+    if (!out || !out.url) throw new Error('取流失败');
 
     // 缓存文件靠扩展名出 MIME：优先用平台报的格式，拿不到再让 url 自己决定
     const fmt = String(out.format || '').toLowerCase();
@@ -1519,20 +1596,73 @@ ipcMain.handle('media:download', async (_e, song) => {
       opus: 'audio/ogg',
       wav: 'audio/wav',
     };
-    const ok = await mediaCache.prefetch(out.url, typeByFmt[fmt] || '', trackKey, {
-      title: song.title || '',
-      artist: song.artist || '',
-      album: song.album || '',
-      sourceId: song.sourceId,
-      quality: out.quality || quality,
-      manual: true,
-    });
-    if (!ok) return { ok: false, error: '下载失败' };
+    const ok = await mediaCache.prefetch(
+      out.url,
+      typeByFmt[fmt] || '',
+      trackKey,
+      {
+        title: song.title || '',
+        artist: song.artist || '',
+        album: song.album || '',
+        sourceId: song.sourceId,
+        quality: out.quality || quality,
+        manual: true,
+      },
+      (received, total) => {
+        job.received = received;
+        job.total = total;
+        emitDownloads();
+      }
+    );
+    if (!ok) throw new Error('下载失败');
     const saved = mediaCache.lookup(out.url);
-    return { ok: true, key: mediaCache.keyOf(out.url), bytes: saved ? saved.size : 0 };
+    job.state = 'done';
+    job.key = mediaCache.keyOf(out.url);
+    job.received = saved ? saved.size : job.received;
+    job.total = saved ? saved.size : job.total;
+    job.at = Date.now();
   } catch (err) {
-    return { ok: false, error: errText(err) };
+    job.state = 'failed';
+    job.error = (err && err.message) || '下载失败';
+    job.at = Date.now();
+  } finally {
+    dlRunning -= 1;
+    emitDownloads();
+    pumpDownloads();
   }
+}
+
+ipcMain.handle('media:download', (_e, song) => {
+  if (!song || !song.sourceId || !song.id) return { ok: false, error: '缺少曲目信息' };
+  // 同一首正在排队/下载：不重复建任务
+  for (const job of downloadJobs.values()) {
+    if (
+      job.state !== 'done' &&
+      job.state !== 'failed' &&
+      job.song &&
+      job.song.sourceId === song.sourceId &&
+      job.song.id === song.id
+    ) {
+      return { ok: true, job: dlSnapshot(job), duplicate: true };
+    }
+  }
+  return { ok: true, job: dlSnapshot(enqueueDownload(song)) };
+});
+
+ipcMain.handle('media:downloads', () => Array.from(downloadJobs.values()).map(dlSnapshot));
+
+ipcMain.handle('media:downloadRetry', (_e, id) => {
+  const job = downloadJobs.get(id);
+  if (!job || job.state !== 'failed') return { ok: false, error: '没有可重试的任务' };
+  job.state = 'queued';
+  job.error = '';
+  job.received = 0;
+  job.total = 0;
+  job.at = Date.now();
+  dlQueue.push(job);
+  emitDownloads();
+  pumpDownloads();
+  return { ok: true, job: dlSnapshot(job) };
 });
 
 ipcMain.handle('media:list', async () => {
@@ -2142,6 +2272,11 @@ ipcMain.handle('app:checkUpdate', async () => {
     const data = await res.json();
     const latest = String((data && data.tag_name) || '').replace(/^v/i, '');
     const current = app.getVersion();
+    const assets = Array.isArray(data && data.assets) ? data.assets : [];
+    // 优先找 x64 安装包；release 里可能还挂着源码包
+    const setup =
+      assets.find((a) => /^Muonify-Setup-.*-x64\.exe$/i.test(a.name || '')) ||
+      assets.find((a) => /\.exe$/i.test(a.name || ''));
     return {
       ok: true,
       current,
@@ -2150,16 +2285,118 @@ ipcMain.handle('app:checkUpdate', async () => {
       url: (data && data.html_url) || '',
       name: (data && data.name) || '',
       published: (data && data.published_at) || '',
+      assetUrl: setup ? setup.browser_download_url || '' : '',
+      assetSize: setup ? Number(setup.size) || 0 : 0,
     };
   } catch (err) {
     return { ok: false, error: errText(err) };
   }
 });
 
-ipcMain.handle('app:openExternal', (_e, url) => {
-  if (typeof url !== 'string' || !/^https:\/\//i.test(url)) return { ok: false };
-  shell.openExternal(url);
-  return { ok: true };
+/* ---------------- 应用内下载安装包 ----------------
+   下载到 userData/updates，校验 MZ 头和字节数后交给 NSIS。
+   不做「无感替换」：perMachine 安装需要 UAC，安装程序本身会弹出来。 */
+let updateState = { state: 'idle', received: 0, total: 0, file: '', error: '', version: '' };
+
+function emitUpdateState() {
+  if (win && !win.isDestroyed()) win.webContents.send('update:state', updateState);
+}
+
+ipcMain.handle('app:updateState', () => updateState);
+
+ipcMain.handle('app:downloadUpdate', async (_e, info) => {
+  try {
+    if (!info || typeof info.url !== 'string' || !/^https:\/\//i.test(info.url)) {
+      return { ok: false, error: '下载地址无效' };
+    }
+    if (updateState.state === 'downloading') return { ok: true, state: updateState };
+
+    const dir = path.join(app.getPath('userData'), 'updates');
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, 'Muonify-Setup-' + (info.latest || 'new') + '-x64.exe');
+    updateState = {
+      state: 'downloading',
+      received: 0,
+      total: Number(info.size) || 0,
+      file,
+      error: '',
+      version: info.latest || '',
+    };
+    emitUpdateState();
+
+    const res = await net.fetch(info.url, { headers: { 'User-Agent': 'Muonify' } });
+    if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+
+    const total = Number(res.headers.get('content-length')) || updateState.total || 0;
+    updateState.total = total;
+    const ws = fssync.createWriteStream(file);
+    const reader = Readable.fromWeb(res.body);
+    let received = 0;
+    let last = 0;
+    for await (const chunk of reader) {
+      received += chunk.length;
+      if (!ws.write(chunk)) await new Promise((r) => ws.once('drain', r));
+      updateState.received = received;
+      updateState.total = total || received;
+      const now = Date.now();
+      if (now - last > 250) {
+        last = now;
+        emitUpdateState();
+      }
+    }
+    await new Promise((resolve, reject) => {
+      ws.on('error', reject);
+      ws.end(resolve);
+    });
+    // 有 content-encoding（gzip）时 content-length 是压缩后长度，不能直接比；
+    // 安装包本身是二进制，正常不会压缩，这里只对未压缩响应做完整性校验。
+    const encoded = !!res.headers.get('content-encoding');
+    if (!encoded && total && received !== total) throw new Error('下载不完整');
+
+    // Windows 可执行文件一定是 MZ 开头；下到一半的 HTML 错误页会被挡在这里
+    const fd = await fs.open(file, 'r');
+    const head = Buffer.alloc(2);
+    await fd.read(head, 0, 2, 0);
+    await fd.close();
+    if (head.toString('ascii') !== 'MZ') throw new Error('安装包校验失败');
+
+    updateState = {
+      state: 'ready',
+      received,
+      total: received,
+      file,
+      error: '',
+      version: updateState.version,
+    };
+    emitUpdateState();
+    return { ok: true, state: updateState };
+  } catch (err) {
+    updateState.state = 'failed';
+    updateState.error = errText(err);
+    try {
+      // 下了一半的 exe 别留着，下次重下会覆盖
+      if (updateState.file) await fs.rm(updateState.file, { force: true });
+    } catch {}
+    updateState.file = '';
+    emitUpdateState();
+    return { ok: false, error: updateState.error };
+  }
+});
+
+ipcMain.handle('app:installUpdate', () => {
+  if (updateState.state !== 'ready' || !updateState.file) {
+    return { ok: false, error: '还没有下载好的安装包' };
+  }
+  try {
+    // 先退出应用再让安装程序覆盖文件，避免 exe 被占用
+    quitting = true;
+    const child = spawn(updateState.file, [], { detached: true, stdio: 'ignore' });
+    child.unref();
+    setTimeout(() => app.quit(), 400);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
 });
 
 app.on('before-quit', () => {
@@ -2183,6 +2420,55 @@ function registerLyricShortcut() {
     });
   } catch {}
 }
+
+/* ---------------- 全局快捷键（设置里可改） ---------------- */
+let shortcutAccels = [];
+
+function applyShortcuts(cfg) {
+  for (const accel of shortcutAccels) {
+    try {
+      globalShortcut.unregister(accel);
+    } catch {}
+  }
+  shortcutAccels = [];
+  if (!cfg || !cfg.on) return { ok: true, registered: 0, failed: [] };
+
+  const bindings = [
+    ['playPause', 'toggle', cfg.playPause],
+    ['prev', 'prev', cfg.prev],
+    ['next', 'next', cfg.next],
+    ['showMain', 'show', cfg.showMain],
+  ];
+  const failed = [];
+  let registered = 0;
+  for (const [name, cmd, accel] of bindings) {
+    if (!accel || typeof accel !== 'string') continue;
+    let ok = false;
+    try {
+      ok = globalShortcut.register(accel, () => {
+        if (cmd === 'show') showMainWindow();
+        else sendAppCmd(cmd);
+      });
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      shortcutAccels.push(accel);
+      registered += 1;
+    } else {
+      failed.push(name);
+    }
+  }
+  return { ok: failed.length === 0, registered, failed };
+}
+
+ipcMain.handle('app:setShortcuts', (_e, cfg) => {
+  try {
+    return Object.assign({ ok: true }, applyShortcuts(cfg));
+  } catch (err) {
+    return { ok: false, error: errText(err), failed: [] };
+  }
+});
 
 /* ---------------- listen-together room ---------------- */
 const party = new PartyServer();

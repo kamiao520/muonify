@@ -47,6 +47,14 @@
     lyricDesk: { on: false, x: null, y: null, fontSize: 30, locked: false, opacity: 0.96 },
     // 关闭主窗口时留在托盘（默认关：点 × 就该退出）
     closeToTray: false,
+    // 全局快捷键：on 关闭时不占用任何组合键
+    shortcuts: {
+      on: false,
+      playPause: 'Ctrl+Alt+Space',
+      prev: 'Ctrl+Alt+Left',
+      next: 'Ctrl+Alt+Right',
+      showMain: 'Ctrl+Alt+Shift+M',
+    },
   };
 
   const state = Object.assign({}, DEFAULTS);
