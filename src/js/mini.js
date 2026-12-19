@@ -47,6 +47,9 @@
     const d = state || {};
     const t = d.track;
 
+    // 主色：悬浮窗是独立文档，拿不到主窗口那套 :root 变量，只能跟着状态一起送过来
+    if (d.accent) el.root.style.setProperty('--accent', d.accent);
+
     // 背景透明度：0 就是纯浮字，卡片底板整层消失
     const bg = typeof d.bg === 'number' ? d.bg : 1;
     el.root.style.setProperty('--bg', String(bg));

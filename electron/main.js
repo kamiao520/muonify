@@ -1513,6 +1513,12 @@ ipcMain.handle('cache:clear', async () => {
     prefetchTarget = '';
     const res = await cacheManager.clear(cacheBase(), session.defaultSession);
     const freedMedia = await mediaCache.clear();
+    // 队列/当前曲目里可能还留着 media://cached 的地址，清完要让渲染层作废，
+    // 否则下一次播到那首会 404 直接跳过。
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (w.isDestroyed()) continue;
+      w.webContents.send('media:cleared');
+    }
     return Object.assign({ ok: true }, res, {
       freed: res.freed + freedMedia,
       beforeTotal: res.beforeTotal + mediaBefore,

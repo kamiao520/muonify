@@ -329,6 +329,8 @@
         const cur = MU.player.current;
         if (cur) MU.theme.fromUrl(MU.tags.coverUrl(cur), cur.id + ':' + t);
       }
+      // 主色已经按新主题重算，悬浮窗那份旧颜色得跟着换
+      pushMini(true);
     }
     MU.bus.on('library:changed', () => {
       if (app.ready) render();
@@ -759,6 +761,8 @@
       playing: !!MU.player.playing,
       position: MU.player.audio.currentTime || 0,
       duration: MU.player.audio.duration || (t && t.duration) || 0,
+      // 悬浮窗是独立文档，拿不到主界面的 CSS 变量，主色得跟着状态一起送
+      accent: (getComputedStyle(document.documentElement).getPropertyValue('--accent') || '').trim(),
       bg: cfg.bg,
       lyrics: cfg.lyrics,
       // 只传当前行 + 下一行，两行文本比整份歌词轻得多
@@ -1361,8 +1365,9 @@
       syncNowPlaying(t);
       renderQueue();
       MU.views.syncCurrentRows();
-      pushMini(true);      if (t && MU.state.accentMode !== 'fixed') {
-        MU.theme.fromUrl(MU.tags.coverUrl(t), t.id + ':' + document.documentElement.dataset.theme);
+      pushMini(true);
+      if (t && MU.state.accentMode !== 'fixed') {
+        MU.theme.fromUrl(MU.tags.coverUrl(t), t.id + ':' + document.documentElement.dataset.theme).then(() => pushMini(true));
       }
       if (t) {
         // lazily resolve duration

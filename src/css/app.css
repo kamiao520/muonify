@@ -2667,6 +2667,9 @@ html[data-theme="light"] .bglib-panel {
   gap: 10px;
 }
 .bglib__empty {
+  /* 空态整行铺开：不铺的话它只是网格里的一个小格子，
+     一句话会被拆成四五截，像排版坏了 */
+  grid-column: 1 / -1;
   padding: 26px 4px;
   color: var(--tx-3);
   font-size: 13px;
@@ -3359,7 +3362,7 @@ html[data-theme="light"] .srcpanel__card {
   flex: none;
   min-height: 16px;
   font-size: 11.5px;
-  color: var(--tx-4);
+  color: var(--tx-3);
   opacity: 0;
   transition: opacity var(--dur-2) var(--ease-out);
 }

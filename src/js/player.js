@@ -9,6 +9,9 @@
   const U = MU.util;
 
   const FADE_MS = 260;
+  // 自然播完前留一段淡出：只有一首 audio，做不了真正的双轨交叉，
+  // 但提前把音量收到 0，再接下一首的淡入，接缝比硬切自然得多
+  const END_FADE_MS = 1400;
 
   class Player {
     constructor() {
@@ -201,6 +204,24 @@
         duration: this.audio.duration || (this.current && this.current.duration) || 0,
         buffered: 0,
       });
+      this.maybeEndFade();
+    }
+
+    /* 临近结尾时提前淡出：顺序切换/随机/列表循环都适用。
+       单曲循环和队列最后一首（顺序播放会停）不淡，避免「歌还没完就弱下去」。 */
+    maybeEndFade() {
+      if (!this.playing || !this.gain || !this.ctx) return;
+      if (this._endFaded) return;
+      if (this.mode === 'repeat-one') return;
+      if (!this.queue.length || this.index < 0) return;
+      if (this.mode === 'sequential' && this.index >= this.queue.length - 1) return;
+      const a = this.audio;
+      const dur = a.duration;
+      if (!isFinite(dur) || dur < 20) return;
+      const remain = dur - (a.currentTime || 0);
+      if (remain <= 0 || remain > END_FADE_MS / 1000) return;
+      this._endFaded = true;
+      this.fadeTo(0, Math.max(140, remain * 1000));
     }
 
     /* ---------------- queue ---------------- */
@@ -281,6 +302,8 @@
     /* ---------------- load / play ---------------- */
     load(track, autoplay, startAt) {
       if (!track) return;
+      // 新歌重新开始，结尾淡出的标记要清掉
+      this._endFaded = false;
       // 兜底：直接塞进来的音源条目也转成 track
       if (!track.isRemote && track.sourceId && MU.sources && typeof MU.sources.toTrack === 'function') {
         track = MU.sources.toTrack(track);
@@ -352,15 +375,22 @@
 
     /* 预取下一首的流地址（不下载音频、不弹提示）：
        顺序/列表循环时下一首的 url 先准备好，切歌就不会卡在「取流中」，
-       声音的淡出淡入也才听得出来。随机模式不预取，避免打乱牌堆。 */
+       声音的淡出淡入也才听得出来。随机模式只「看」牌堆顶不消费，
+       预取的正是 next() 接下来会抽到的那一首。 */
     warmNext() {
       clearTimeout(this._warmTimer);
       if (!MU.sources || !MU.sources.resolve) return;
-      if (this.mode === 'shuffle' || this.mode === 'repeat-one') return;
+      if (this.mode === 'repeat-one') return;
       if (!this.queue.length || this.index < 0) return;
       this._warmTimer = setTimeout(() => {
-        let i = this.index + 1;
-        if (i >= this.queue.length) i = 0;
+        let i;
+        if (this.mode === 'shuffle') {
+          if (this.queue.length < 2) return;
+          i = this._peekShuffleIndex();
+        } else {
+          i = this.index + 1;
+          if (i >= this.queue.length) i = 0;
+        }
         if (i === this.index) return;
         const next = this.queue[i];
         if (!next || !next.isRemote || next.url) return;
@@ -481,6 +511,11 @@
         this.audio.currentTime = t;
       } catch {
         this._pendingSeek = t;
+      }
+      // 在结尾淡出途中拖回去：把音量补回来，否则会「越拖越静」
+      if (this._endFaded) {
+        this._endFaded = false;
+        if (this.playing) this.fadeTo(this.muted ? 0 : this.volume, 120);
       }
       this.emitTime(true);
     }
@@ -629,7 +664,7 @@
      * 随机播放用「洗一副牌按顺序发」：一轮之内不重复。
      * 老做法是每次从全部曲目里重新抽（有放回抽样），听十几首就会撞。
      */
-    _nextShuffleIndex() {
+    _shufflePool() {
       const n = this.queue.length;
       // 当前这首不进牌堆：手动跳转之后也不会立刻又抽回同一首
       let bag = (this._shuffleBag || []).filter((k) => k !== this.index && k >= 0 && k < n);
@@ -643,6 +678,20 @@
           bag[j] = tmp;
         }
       }
+      this._shuffleBag = bag;
+      return bag;
+    }
+
+    /** 只看下一首是谁，不消耗牌堆：给预取用，next() 时还会抽到同一首 */
+    _peekShuffleIndex() {
+      const bag = this._shufflePool();
+      let pick = bag.findIndex((k) => !this.queue[k].failed);
+      if (pick < 0) pick = 0;
+      return bag[pick];
+    }
+
+    _nextShuffleIndex() {
+      const bag = this._shufflePool();
       // 优先发没播放失败的，免得整轮随机都在撞播不了的歌
       let pick = bag.findIndex((k) => !this.queue[k].failed);
       if (pick < 0) pick = 0;

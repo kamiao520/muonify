@@ -73,6 +73,11 @@ const api = {
   lyricsPickBg: () => ipcRenderer.invoke('lyrics:pickBg'),
   // 播放前查一下这首歌有没有本地缓存（命中返回 media://cached?...）
   mediaCachedUrl: (q) => ipcRenderer.invoke('media:cachedUrl', q),
+  onMediaCleared: (cb) => {
+    const fn = () => cb();
+    ipcRenderer.on('media:cleared', fn);
+    return () => ipcRenderer.removeListener('media:cleared', fn);
+  },
   lyricsWeWallpaper: () => ipcRenderer.invoke('lyrics:weWallpaper'),
 
   // 背景库（导入式）

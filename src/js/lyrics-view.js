@@ -197,6 +197,7 @@
       menu.append(coverItem, fileItem, libItem, note);
       host.append(trigger, menu);
       this.bgTrigger = trigger;
+      this.bgPick = host;
       this.bgMenu = menu;
       this.bgNote = note;
       document.addEventListener('click', () => this.closeBgPicker());

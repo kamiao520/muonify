@@ -598,6 +598,24 @@
     MU.island.notify('把 .js 或 .native.cjs 音源脚本放进这个目录', 'info');
   }
 
+  /* 清缓存后，队列里指向 media://cached 的地址已经失效。
+     把 url 抹掉，下一次 load 重新走 resolve：有缓存会再命中，没缓存就正常取流，
+     不会拿一个 404 的地址去喂 audio 然后被当成「播不了」跳过。 */
+  function dropCachedUrls() {
+    const list = [];
+    if (MU.player) {
+      if (MU.player.current) list.push(MU.player.current);
+      if (Array.isArray(MU.player.queue)) list.push(...MU.player.queue);
+    }
+    for (const t of list) {
+      if (t && typeof t.url === 'string' && t.url.indexOf('media://cached') === 0) {
+        t.url = '';
+        t.cached = false;
+      }
+    }
+  }
+  if (api && api.onMediaCleared) api.onMediaCleared(dropCachedUrls);
+
   window.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => init(false), 800);
   });
