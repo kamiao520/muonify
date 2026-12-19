@@ -4,6 +4,10 @@
 
 :root {
   --accent: #7c6cff;
+  /* 悬浮窗始终是深色玻璃，accent 提亮直接用白色；
+     之前这里漏了 --accent-lift，进度条的 color-mix 整条失效，
+     fill 透明，看起来就像「进度条不显示」 */
+  --accent-lift: #ffffff;
   --tx-1: #f4f4f8;
   --tx-2: #c9c9d4;
   --tx-4: #8c8c9c;
