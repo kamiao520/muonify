@@ -39,6 +39,9 @@
     bindTitlebar();
     bindPlaybar();
     bindMini();
+    bindDesktopLyric();
+    bindSleepTimer();
+    bindAppShell();
     bindRail();
     bindScrollbarHint();
     bindVisibilityMode();
@@ -331,6 +334,7 @@
       }
       // 主色已经按新主题重算，悬浮窗那份旧颜色得跟着换
       pushMini(true);
+      pushDesktopLyric(true);
     }
     MU.bus.on('library:changed', () => {
       if (app.ready) render();
@@ -799,10 +803,14 @@
         : { cur: '', next: '', tr: '' };
     }
     const i = MU.lyricParser.activeIndex(doc.lines, pos);
-    if (i < 0) return { cur: '', next: doc.lines[0].text || '', tr: '' };
+    if (i < 0) return { cur: '', next: doc.lines[0].text || '', tr: '', progress: 0 };
     const cur = doc.lines[i] || {};
     const next = doc.lines[i + 1] || {};
-    return { cur: cur.text || '', next: next.text || '', tr: showTr ? cur.translation || '' : '' };
+    // 当前句唱到哪了：桌面歌词用它画逐字填充
+    const end = Number(cur.end) || Number(next.time) || Number(cur.time) + 4;
+    const span = Math.max(0.2, end - Number(cur.time || 0));
+    const progress = Math.min(1, Math.max(0, (pos - Number(cur.time || 0)) / span));
+    return { cur: cur.text || '', next: next.text || '', tr: showTr ? cur.translation || '' : '', progress };
   }
 
   let miniPushTimer = 0;
@@ -869,6 +877,211 @@
       api.mini.sync({ lyrics: !!on });
       pushMini(true);
     }
+  }
+
+  /* ==================== 桌面歌词 ==================== */
+  function lyricDeskCfg() {
+    const d = MU.state.lyricDesk || {};
+    return {
+      on: !!d.on,
+      x: Number.isFinite(d.x) ? d.x : null,
+      y: Number.isFinite(d.y) ? d.y : null,
+      fontSize: Math.min(56, Math.max(18, Math.round(Number(d.fontSize) || 30))),
+      locked: !!d.locked,
+      opacity: typeof d.opacity === 'number' ? d.opacity : 0.96,
+    };
+  }
+
+  function saveLyricDesk(patch) {
+    MU.state.lyricDesk = Object.assign(lyricDeskCfg(), patch);
+    MU.store.save();
+  }
+
+  function lyricDeskAvailable() {
+    return !!(api && api.lyricWindow);
+  }
+
+  async function openDesktopLyric(quiet) {
+    if (!lyricDeskAvailable()) {
+      MU.island.notify('桌面歌词需要桌面版', 'error');
+      return false;
+    }
+    const cfg = lyricDeskCfg();
+    const res = await api.lyricWindow.open(cfg);
+    if (res && res.ok === false) {
+      MU.island.notify('桌面歌词打不开：' + (res.error || '未知错误'), 'error');
+      return false;
+    }
+    saveLyricDesk({ on: true });
+    syncLyricDeskButton();
+    pushDesktopLyric(true);
+    if (!quiet) MU.island.notify('桌面歌词已开启', 'done');
+    return true;
+  }
+
+  async function closeDesktopLyric(quiet) {
+    if (!lyricDeskAvailable()) return;
+    await api.lyricWindow.close();
+    saveLyricDesk({ on: false });
+    syncLyricDeskButton();
+    if (!quiet) MU.island.notify('桌面歌词已关闭', 'info');
+  }
+
+  async function toggleDesktopLyric() {
+    if (lyricDeskCfg().on) await closeDesktopLyric();
+    else await openDesktopLyric();
+  }
+
+  function syncLyricDeskButton() {
+    const btn = $('#pb-desktop');
+    if (!btn) return;
+    const on = lyricDeskCfg().on;
+    btn.classList.toggle('is-active', on);
+    btn.title = on ? '关闭桌面歌词' : '桌面歌词';
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  function setLyricDeskLock(on) {
+    saveLyricDesk({ locked: !!on });
+    if (lyricDeskAvailable() && lyricDeskCfg().on) api.lyricWindow.sync({ locked: !!on });
+  }
+
+  function desktopLyricPayload() {
+    const t = MU.player.current;
+    const pos = MU.player.audio.currentTime || 0;
+    const line = t ? miniLyricLine(t, pos) : null;
+    return {
+      track: t ? { id: t.id, title: t.title || t.name, artist: t.artist } : null,
+      cur: line ? line.cur : '',
+      next: line ? line.next : '',
+      tr: line ? line.tr : '',
+      progress: line && typeof line.progress === 'number' ? line.progress : 0,
+      pending: !!(line && line.pending),
+      playing: !!MU.player.playing,
+      accent: (getComputedStyle(document.documentElement).getPropertyValue('--accent') || '').trim(),
+    };
+  }
+
+  let deskPushTimer = 0;
+
+  /** 120ms 节流：逐字填充要跟手，但没必要 60fps 跨窗口发文本 */
+  function pushDesktopLyric(force) {
+    if (!lyricDeskCfg().on || !lyricDeskAvailable()) return;
+    if (force) {
+      clearTimeout(deskPushTimer);
+      deskPushTimer = 0;
+      api.lyricWindow.push(desktopLyricPayload());
+      return;
+    }
+    if (deskPushTimer) return;
+    deskPushTimer = setTimeout(() => {
+      deskPushTimer = 0;
+      if (lyricDeskCfg().on) api.lyricWindow.push(desktopLyricPayload());
+    }, 120);
+  }
+
+  function bindDesktopLyric() {
+    const btn = $('#pb-desktop');
+    if (btn) btn.addEventListener('click', toggleDesktopLyric);
+    syncLyricDeskButton();
+
+    if (!lyricDeskAvailable()) {
+      // 浏览器里也能看到按钮，但点了只提示需要桌面版
+      return;
+    }
+
+    api.lyricWindow.onCmd((cmd) => {
+      if (!cmd) return;
+      if (cmd === 'toggle') MU.player.toggle();
+      else if (cmd === 'prev') MU.player.prev();
+      else if (cmd === 'next') MU.player.next();
+      else if (cmd === 'close') closeDesktopLyric();
+      else if (typeof cmd === 'object') {
+        if (cmd.type === 'hello') pushDesktopLyric(true);
+        else if (cmd.type === 'lock') setLyricDeskLock(!!cmd.on);
+        else if (cmd.type === 'font') {
+          const next = Math.min(56, Math.max(18, lyricDeskCfg().fontSize + (Number(cmd.delta) || 0)));
+          saveLyricDesk({ fontSize: next });
+          api.lyricWindow.sync({ fontSize: next });
+        }
+      }
+    });
+
+    api.lyricWindow.onMoved(({ x, y }) => saveLyricDesk({ x, y }));
+
+    api.lyricWindow.onClosed(() => {
+      saveLyricDesk({ on: false });
+      syncLyricDeskButton();
+    });
+
+    api.lyricWindow.onOpened(() => {
+      const cfg = lyricDeskCfg();
+      saveLyricDesk({ on: true });
+      syncLyricDeskButton();
+      // 托盘开的窗没带锁定/字号，这里补一次，和设置里的状态对齐
+      api.lyricWindow.sync({ locked: cfg.locked, fontSize: cfg.fontSize, opacity: cfg.opacity });
+      pushDesktopLyric(true);
+    });
+
+    api.lyricWindow.onLocked((on) => {
+      saveLyricDesk({ locked: !!on });
+      syncLyricDeskButton();
+    });
+
+    // 上次是开着的话，启动时自动恢复
+    if (lyricDeskCfg().on) setTimeout(() => openDesktopLyric(true), 1100);
+  }
+
+  /* ==================== 睡眠定时 ==================== */
+  function syncSleepButton() {
+    const btn = $('#pb-sleep');
+    if (!btn || !MU.sleep) return;
+    const on = MU.sleep.active();
+    btn.classList.toggle('is-active', on);
+    const label = MU.sleep.label();
+    btn.title = on ? '睡眠定时 · ' + label + '（点击修改）' : '睡眠定时';
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  function openSleepMenu(anchor) {
+    if (!MU.sleep || !anchor) return;
+    const r = anchor.getBoundingClientRect();
+    const items = [
+      { icon: 'clock', label: '15 分钟后暂停', fn: () => MU.sleep.start(15) },
+      { icon: 'clock', label: '30 分钟后暂停', fn: () => MU.sleep.start(30) },
+      { icon: 'clock', label: '60 分钟后暂停', fn: () => MU.sleep.start(60) },
+      { sep: true },
+      { icon: 'note', label: '播完当前歌曲后暂停', fn: () => MU.sleep.untilTrackEnd() },
+    ];
+    if (MU.sleep.active()) {
+      items.push({ sep: true }, { icon: 'close', label: '关闭定时', fn: () => MU.sleep.cancel() });
+    }
+    // 菜单向上弹：按钮在播放条上，往下会顶出窗口
+    MU.bus.emit('ui:contextmenu', { x: r.left, y: Math.max(40, r.top - items.length * 38 - 16), items });
+  }
+
+  function bindSleepTimer() {
+    const btn = $('#pb-sleep');
+    if (btn) btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openSleepMenu(btn);
+    });
+    MU.bus.on('sleep:changed', syncSleepButton);
+    syncSleepButton();
+  }
+
+  /* ==================== 托盘 / 窗口关闭行为 ==================== */
+  function bindAppShell() {
+    if (!api || !api.app) return;
+    // 设置里开了「关闭时留在托盘」，要把这个选择同步给主进程
+    api.app.setCloseToTray(!!MU.state.closeToTray).catch(() => {});
+    // 托盘菜单里的播放控制：和悬浮窗一样转发到同一份播放状态
+    api.app.onCmd((cmd) => {
+      if (!cmd) return;
+      if (cmd === 'toggle') MU.player.toggle();
+      else if (cmd === 'prev') MU.player.prev();
+      else if (cmd === 'next') MU.player.next();
+    });
   }
 
   /** 设置里的开关（复用主界面的 .switch 样式） */
@@ -1088,6 +1301,40 @@
       U.el('div', {
         class: 'set-hint',
         text: '背景调到 0% 就只剩文字和封面浮在桌面上。拖动小窗可以移动位置，双击收起；播放条上的小窗图标也能随时开关。',
+      })
+    );
+
+    /* ---------------- 桌面歌词 / 托盘 ---------------- */
+    body.appendChild(U.el('div', { class: 'set-sec__title', text: '桌面' }));
+
+    const deskRow = U.el('div', { class: 'modal__row' });
+    const deskLeft = U.el('div');
+    deskLeft.appendChild(U.el('div', { text: '桌面歌词' }));
+    deskLeft.appendChild(U.el('small', { text: '独立置顶歌词条，可锁定鼠标穿透；Ctrl+Alt+L 也能锁定/解锁' }));
+    deskRow.appendChild(deskLeft);
+    const deskSw = switchEl(lyricDeskCfg().on, (v) => {
+      if (v) openDesktopLyric();
+      else closeDesktopLyric();
+    });
+    deskRow.appendChild(deskSw.el);
+    body.appendChild(deskRow);
+
+    const trayRow = U.el('div', { class: 'modal__row' });
+    const trayLeft = U.el('div');
+    trayLeft.appendChild(U.el('div', { text: '关闭窗口时留在托盘' }));
+    trayLeft.appendChild(U.el('small', { text: '点 × 只是收起窗口，播放继续；托盘菜单里可以退出' }));
+    trayRow.appendChild(trayLeft);
+    const traySw = switchEl(!!MU.state.closeToTray, (v) => {
+      MU.store.set('closeToTray', !!v, true);
+      if (api && api.app) api.app.setCloseToTray(!!v);
+    });
+    trayRow.appendChild(traySw.el);
+    body.appendChild(trayRow);
+
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: '托盘图标双击可以唤回主窗口；右键菜单里有播放/暂停、切歌和桌面歌词开关。',
       })
     );
 
@@ -1366,6 +1613,7 @@
       renderQueue();
       MU.views.syncCurrentRows();
       pushMini(true);
+      pushDesktopLyric(true);
       if (t && MU.state.accentMode !== 'fixed') {
         MU.theme.fromUrl(MU.tags.coverUrl(t), t.id + ':' + document.documentElement.dataset.theme).then(() => pushMini(true));
       }
@@ -1389,6 +1637,7 @@
         setProgressVisual(shown / duration);
       }
       pushMini(false);
+      pushDesktopLyric(false);
     });
     // 重启恢复上次曲目：音频还没 load，先把上次的进度画在播放条上
     MU.bus.on('player:restore', ({ current, duration }) => {
@@ -1401,9 +1650,13 @@
     MU.bus.on('player:playstate', (playing) => {
       document.body.classList.toggle('is-playing', playing);
       pushMini(true);
+      pushDesktopLyric(true);
     });
     // 歌词取回来之后要补一次，否则小窗一直停在「暂无歌词」
-    MU.bus.on('player:lyric', () => pushMini(true));
+    MU.bus.on('player:lyric', () => {
+      pushMini(true);
+      pushDesktopLyric(true);
+    });
     MU.bus.on('player:queue', () => {
       renderQueue();
     });
@@ -1915,6 +2168,16 @@
     payload: miniPayload, // 调试/测试用：看当前会推给悬浮窗什么
     lyrics: setMiniLyrics,
     _coverCache: miniCoverCache, // 测试用：确认缓存有上限
+  };
+
+  // 桌面歌词：调试/自动化用同一套入口
+  MU.desktopLyric = {
+    open: openDesktopLyric,
+    close: closeDesktopLyric,
+    toggle: toggleDesktopLyric,
+    push: pushDesktopLyric,
+    payload: desktopLyricPayload,
+    setLock: setLyricDeskLock,
   };
 
   // 歌词页顶部那枚键要能切全屏，把能力露出去（主界面标题栏用同一套逻辑）

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, protocol, shell, net, screen, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, shell, net, screen, session, Tray, Menu, nativeImage, globalShortcut } = require('electron');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
@@ -388,6 +388,15 @@ function createWindow() {
   win.on('closed', () => {
     win = null;
     closeMini();
+    closeLyric();
+  });
+
+  /* 设置里开了「关闭时留在托盘」，点 × 只是把窗口收起来：
+     播放、悬浮窗、桌面歌词都照常，托盘菜单可以再唤回来。 */
+  win.on('close', (e) => {
+    if (quitting || !closeToTray) return;
+    e.preventDefault();
+    win.hide();
   });
 
   if (isDev || captureArg) {
@@ -692,6 +701,8 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+  createTray();
+  registerLyricShortcut();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -1769,6 +1780,311 @@ ipcMain.on('mini:commit', () => {
   const b = miniWin.getBounds();
   if (win && !win.isDestroyed()) win.webContents.send('mini:moved', { x: b.x, y: b.y });
 });
+
+/* ==================== 桌面歌词 ====================
+   和悬浮窗同一套分工：主进程管窗口几何与鼠标穿透，歌词文本由主窗口
+   按播放进度推过来。锁定后整窗鼠标穿透，解锁走托盘菜单或 Ctrl+Alt+L。 */
+
+let lyricWin = null;
+let lyricCfg = { locked: false, fontSize: 30, opacity: 0.96 };
+const LYRIC_W = 820;
+
+function lyricHeight(fontSize) {
+  // 一行主歌词 + 译文 + 下一句 + 上下留白
+  return Math.round(fontSize * 2.6 + 46);
+}
+
+function defaultLyricPos(w, h) {
+  const area = screen.getPrimaryDisplay().workArea;
+  return { x: area.x + Math.round((area.width - w) / 2), y: area.y + area.height - h - 96 };
+}
+
+/** 锁定状态/p 字号都通过 'lyric:ui' 同步给歌词窗自己画按钮 */
+function applyLyricLock() {
+  if (!lyricWin || lyricWin.isDestroyed()) return;
+  try {
+    // forward:true 让鼠标移动消息仍然进页面，锁定后悬停也能看到高亮变化
+    lyricWin.setIgnoreMouseEvents(!!lyricCfg.locked, { forward: true });
+  } catch {}
+  if (lyricWin.webContents && !lyricWin.webContents.isDestroyed()) {
+    lyricWin.webContents.send('lyric:ui', { locked: !!lyricCfg.locked, fontSize: lyricCfg.fontSize });
+  }
+  refreshTrayMenu();
+}
+
+function createLyric(opts) {
+  opts = opts || {};
+  const fs = Math.min(56, Math.max(18, Math.round(Number(opts.fontSize) || lyricCfg.fontSize || 30)));
+  lyricCfg.fontSize = fs;
+  // 上次是锁定状态的话，重开时直接按锁定来，别先让鼠标能点到一下
+  if (opts.locked != null) lyricCfg.locked = !!opts.locked;
+  const w = LYRIC_W;
+  const h = lyricHeight(fs);
+  let pos = { x: opts.x, y: opts.y };
+  if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) pos = defaultLyricPos(w, h);
+  pos = clampToWorkArea(pos.x, pos.y, w, h);
+
+  if (lyricWin && !lyricWin.isDestroyed()) {
+    lyricWin.setBounds({ x: pos.x, y: pos.y, width: w, height: h });
+    lyricWin.setOpacity(clampOpacity(opts.opacity != null ? opts.opacity : lyricCfg.opacity));
+    if (!lyricWin.isVisible()) lyricWin.showInactive();
+    applyLyricLock();
+    return lyricWin;
+  }
+
+  lyricWin = new BrowserWindow({
+    width: w,
+    height: h,
+    x: pos.x,
+    y: pos.y,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false,
+    },
+  });
+
+  lyricCfg.opacity = clampOpacity(opts.opacity != null ? opts.opacity : lyricCfg.opacity);
+  lyricWin.setOpacity(lyricCfg.opacity);
+  lyricWin.setAlwaysOnTop(true, 'screen-saver');
+  lyricWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  lyricWin.loadFile(path.join(__dirname, '..', 'src', 'desktop-lyric.html'));
+
+  lyricWin.once('ready-to-show', () => {
+    if (!lyricWin) return;
+    lyricWin.showInactive(); // 别抢当前窗口/游戏的焦点
+    applyLyricLock();
+  });
+
+  lyricWin.on('moved', () => {
+    if (!lyricWin) return;
+    const [x, y] = lyricWin.getPosition();
+    if (win && !win.isDestroyed()) win.webContents.send('lyric:moved', { x, y });
+  });
+
+  lyricWin.on('closed', () => {
+    lyricWin = null;
+    if (win && !win.isDestroyed()) win.webContents.send('lyric:closed');
+    refreshTrayMenu();
+  });
+
+  return lyricWin;
+}
+
+function closeLyric() {
+  if (lyricWin && !lyricWin.isDestroyed()) lyricWin.close();
+}
+
+function syncLyric(opts) {
+  opts = opts || {};
+  if (!lyricWin || lyricWin.isDestroyed()) return;
+  if (opts.locked != null && !!opts.locked !== lyricCfg.locked) {
+    lyricCfg.locked = !!opts.locked;
+    applyLyricLock();
+  }
+  if (opts.opacity != null) {
+    lyricCfg.opacity = clampOpacity(opts.opacity);
+    lyricWin.setOpacity(lyricCfg.opacity);
+  }
+  if (opts.fontSize != null) {
+    const fs = Math.min(56, Math.max(18, Math.round(Number(opts.fontSize) || 30)));
+    if (fs !== lyricCfg.fontSize) {
+      const b = lyricWin.getBounds();
+      const h = lyricHeight(fs);
+      lyricCfg.fontSize = fs;
+      // 底边固定：字号变大时向上长，不会顶到任务栏
+      const pos = clampToWorkArea(b.x, b.y + b.height - h, b.width, h);
+      lyricWin.setBounds({ x: pos.x, y: pos.y, width: b.width, height: h });
+      if (!lyricWin.webContents.isDestroyed()) {
+        lyricWin.webContents.send('lyric:ui', { locked: !!lyricCfg.locked, fontSize: fs });
+      }
+    }
+  }
+}
+
+/** 和悬浮窗一样：Windows 高 DPI 下移动会顺手改尺寸，每次都把宽高写死 */
+function placeLyric(x, y) {
+  if (!lyricWin || lyricWin.isDestroyed()) return;
+  const b = lyricWin.getBounds();
+  lyricWin.setBounds({ x, y, width: b.width, height: b.height }, false);
+  const nb = lyricWin.getBounds();
+  if (nb.width !== b.width || nb.height !== b.height) {
+    lyricWin.setResizable(true);
+    lyricWin.setBounds({ x, y, width: b.width, height: b.height }, false);
+    lyricWin.setResizable(false);
+  }
+}
+
+ipcMain.handle('lyric:open', (_e, opts) => {
+  try {
+    createLyric(opts);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('lyric:close', () => {
+  closeLyric();
+  return { ok: true };
+});
+
+ipcMain.handle('lyric:sync', (_e, opts) => {
+  try {
+    syncLyric(opts);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('lyric:info', () => {
+  if (!lyricWin || lyricWin.isDestroyed()) return { open: false };
+  const b = lyricWin.getBounds();
+  return { open: true, x: b.x, y: b.y, w: b.width, h: b.height };
+});
+
+// 歌词内容：主窗口 -> 歌词窗
+ipcMain.on('lyric:push', (_e, payload) => {
+  if (lyricWin && !lyricWin.isDestroyed()) lyricWin.webContents.send('lyric:state', payload);
+});
+
+// 控制指令：歌词窗 -> 主窗口
+ipcMain.on('lyric:cmd', (_e, cmd) => {
+  if (win && !win.isDestroyed()) win.webContents.send('lyric:cmd', cmd);
+});
+
+ipcMain.on('lyric:move', (_e, x, y) => {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  placeLyric(Math.round(x), Math.round(y));
+});
+
+ipcMain.on('lyric:commit', () => {
+  if (!lyricWin || lyricWin.isDestroyed()) return;
+  const b = lyricWin.getBounds();
+  if (win && !win.isDestroyed()) win.webContents.send('lyric:moved', { x: b.x, y: b.y });
+});
+
+/* ==================== 托盘 / 关闭到托盘 ==================== */
+
+let tray = null;
+let closeToTray = false;
+let quitting = false;
+
+function showMainWindow() {
+  if (!win || win.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  win.focus();
+}
+
+function sendAppCmd(cmd) {
+  if (win && !win.isDestroyed()) win.webContents.send('app:cmd', cmd);
+}
+
+function refreshTrayMenu() {
+  if (!tray) return;
+  const lyricOpen = !!(lyricWin && !lyricWin.isDestroyed());
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '打开 Muonify', click: showMainWindow },
+      { type: 'separator' },
+      { label: '播放 / 暂停', click: () => sendAppCmd('toggle') },
+      { label: '上一首', click: () => sendAppCmd('prev') },
+      { label: '下一首', click: () => sendAppCmd('next') },
+      { type: 'separator' },
+      {
+        label: '桌面歌词',
+        type: 'checkbox',
+        checked: lyricOpen,
+        click: (item) => {
+          if (item.checked) {
+            createLyric({ fontSize: lyricCfg.fontSize });
+            if (win && !win.isDestroyed()) win.webContents.send('lyric:opened');
+          } else {
+            closeLyric();
+          }
+        },
+      },
+      {
+        label: '锁定桌面歌词',
+        type: 'checkbox',
+        checked: !!lyricCfg.locked,
+        enabled: lyricOpen,
+        click: (item) => {
+          lyricCfg.locked = !!item.checked;
+          applyLyricLock();
+          if (win && !win.isDestroyed()) win.webContents.send('lyric:locked', lyricCfg.locked);
+        },
+      },
+      { type: 'separator' },
+      {
+        label: '退出',
+        click: () => {
+          quitting = true;
+          app.quit();
+        },
+      },
+    ])
+  );
+}
+
+function createTray() {
+  if (tray) return;
+  // 打包后 build/ 不进 asar，托盘图标要用 src/assets 里那份
+  const iconPath = path.join(__dirname, '..', 'src', 'assets', 'logo.png');
+  let img = nativeImage.createFromPath(iconPath);
+  if (!img.isEmpty()) img = img.resize({ width: 16, height: 16 });
+  if (img.isEmpty()) return; // 没有图标就别建空托盘，宁可少一个入口
+  tray = new Tray(img);
+  tray.setToolTip('Muonify');
+  tray.on('double-click', showMainWindow);
+  refreshTrayMenu();
+}
+
+ipcMain.handle('app:setCloseToTray', (_e, on) => {
+  closeToTray = !!on;
+  return closeToTray;
+});
+
+app.on('before-quit', () => {
+  quitting = true;
+});
+
+app.on('will-quit', () => {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {}
+});
+
+/** 锁定后鼠标点不到歌词窗，留一个全局快捷键当解锁出口 */
+function registerLyricShortcut() {
+  try {
+    globalShortcut.register('CommandOrControl+Alt+L', () => {
+      if (!lyricWin || lyricWin.isDestroyed()) return;
+      lyricCfg.locked = !lyricCfg.locked;
+      applyLyricLock();
+      if (win && !win.isDestroyed()) win.webContents.send('lyric:locked', lyricCfg.locked);
+    });
+  } catch {}
+}
 
 /* ---------------- listen-together room ---------------- */
 const party = new PartyServer();

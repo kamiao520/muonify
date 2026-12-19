@@ -652,6 +652,12 @@
     handleEnded() {
       // 正常听完的歌不该留「进度」：不然下次点它会从结尾开始，一出声就跳走
       if (this.current && MU.state.positions) MU.state.positions[this.current.id] = 0;
+      // 睡眠定时选了「播完当前歌曲」：停在接缝处，别让下一首先响一声
+      if (MU.sleep && MU.sleep.wantsStopAfterTrack && MU.sleep.wantsStopAfterTrack()) {
+        MU.sleep.onTrackEnd();
+        this.pause();
+        return;
+      }
       if (this.mode === 'repeat-one') {
         this.seek(0);
         this.play();

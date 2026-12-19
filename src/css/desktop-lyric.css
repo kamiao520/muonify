@@ -1,0 +1,220 @@
+/* ============================================================
+   desktop-lyric.css — 置顶桌面歌词条
+   深色玻璃在浅色/深色壁纸上都读得清，颜色只跟封面主色走。
+   ============================================================ */
+
+:root {
+  --accent: #7c6cff;
+  /* 字号由主窗口通过 lyric:ui 写进来 */
+  --fs: 30px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+.dl {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 22px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background:
+    linear-gradient(180deg, rgba(16, 18, 28, 0.92), rgba(9, 11, 18, 0.84));
+  box-shadow:
+    0 24px 60px -26px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(22px) saturate(150%);
+  color: #fff;
+  cursor: grab;
+}
+
+.dl:active {
+  cursor: grabbing;
+}
+
+/* 锁定后整窗鼠标穿透，光标样式也就无所谓了 */
+.dl.is-locked {
+  cursor: default;
+}
+
+.dl__lines {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+/* 主歌词：底色 + 一层按宽度裁切的已唱层。
+   不用 clip-path：透明窗口的合成层里它偶发不生效；用 overflow 裁切最稳。 */
+.dl__cur {
+  position: relative;
+  align-self: flex-start;
+  max-width: 100%;
+  font-size: var(--fs);
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.dl__cur-base,
+.dl__cur-fill-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dl__cur-base {
+  color: rgba(255, 255, 255, 0.34);
+}
+
+/* 外层只负责遮罩：宽度由脚本按「整行宽度 × 进度」写 */
+.dl__cur-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: width 0.12s linear;
+}
+
+.dl__cur-fill-text {
+  /* 和底字同宽同字形，才不会被裁出半截字 */
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: color-mix(in srgb, var(--accent) 58%, #ffffff);
+  text-shadow: 0 0 22px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.dl__tr {
+  font-size: calc(var(--fs) * 0.46);
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl__next {
+  font-size: calc(var(--fs) * 0.5);
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 没有下一句时留空但不塌高度，否则整条会跳一下 */
+.dl__next:empty::before {
+  content: "\00a0";
+}
+
+/* 没在播放：只留一句提示，进度层收掉 */
+.dl.is-idle .dl__cur-fill {
+  display: none;
+}
+
+.dl.is-idle .dl__cur-base {
+  color: rgba(255, 255, 255, 0.52);
+}
+
+/* ---------------- 悬浮控件 ---------------- */
+.dl__ctl {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(8, 10, 16, 0.56);
+  backdrop-filter: blur(12px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+
+.dl:hover .dl__ctl {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.dl.is-locked .dl__ctl {
+  display: none;
+}
+
+.dl__btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.74);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.dl__btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.dl__btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* 播放键和主界面一样用实心 accent */
+.dl__btn.is-play {
+  background: color-mix(in srgb, var(--accent) 88%, #ffffff);
+  color: #fff;
+}
+
+.dl__btn.is-play:hover {
+  background: color-mix(in srgb, var(--accent) 74%, #ffffff);
+}
+
+.dl__btn .ic-pause {
+  display: none;
+}
+
+.dl__btn.is-playing .ic-play {
+  display: none;
+}
+
+.dl__btn.is-playing .ic-pause {
+  display: block;
+}
+
+.dl__sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.14);
+}

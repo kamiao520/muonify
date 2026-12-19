@@ -209,6 +209,63 @@ const api = {
       return () => ipcRenderer.removeListener('mini:closed', fn);
     },
   },
+
+  // 桌面歌词（独立置顶窗口）
+  lyricWindow: {
+    open: (opts) => ipcRenderer.invoke('lyric:open', opts),
+    close: () => ipcRenderer.invoke('lyric:close'),
+    sync: (opts) => ipcRenderer.invoke('lyric:sync', opts),
+    info: () => ipcRenderer.invoke('lyric:info'),
+    move: (x, y) => ipcRenderer.send('lyric:move', x, y),
+    commit: () => ipcRenderer.send('lyric:commit'),
+    push: (payload) => ipcRenderer.send('lyric:push', payload),
+    cmd: (cmd) => ipcRenderer.send('lyric:cmd', cmd),
+    onState: (cb) => {
+      const fn = (_e, s) => cb(s);
+      ipcRenderer.on('lyric:state', fn);
+      return () => ipcRenderer.removeListener('lyric:state', fn);
+    },
+    onUi: (cb) => {
+      const fn = (_e, s) => cb(s);
+      ipcRenderer.on('lyric:ui', fn);
+      return () => ipcRenderer.removeListener('lyric:ui', fn);
+    },
+    onCmd: (cb) => {
+      const fn = (_e, c) => cb(c);
+      ipcRenderer.on('lyric:cmd', fn);
+      return () => ipcRenderer.removeListener('lyric:cmd', fn);
+    },
+    onMoved: (cb) => {
+      const fn = (_e, p) => cb(p);
+      ipcRenderer.on('lyric:moved', fn);
+      return () => ipcRenderer.removeListener('lyric:moved', fn);
+    },
+    onClosed: (cb) => {
+      const fn = () => cb();
+      ipcRenderer.on('lyric:closed', fn);
+      return () => ipcRenderer.removeListener('lyric:closed', fn);
+    },
+    onOpened: (cb) => {
+      const fn = () => cb();
+      ipcRenderer.on('lyric:opened', fn);
+      return () => ipcRenderer.removeListener('lyric:opened', fn);
+    },
+    onLocked: (cb) => {
+      const fn = (_e, on) => cb(on);
+      ipcRenderer.on('lyric:locked', fn);
+      return () => ipcRenderer.removeListener('lyric:locked', fn);
+    },
+  },
+
+  // 应用级：托盘 / 关闭行为
+  app: {
+    setCloseToTray: (on) => ipcRenderer.invoke('app:setCloseToTray', on),
+    onCmd: (cb) => {
+      const fn = (_e, cmd) => cb(cmd);
+      ipcRenderer.on('app:cmd', fn);
+      return () => ipcRenderer.removeListener('app:cmd', fn);
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld('muonium', api);

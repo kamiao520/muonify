@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+<title>Muonify 桌面歌词</title>
+<link rel="stylesheet" href="css/desktop-lyric.css" />
+</head>
+<body>
+  <div class="dl" id="dl">
+    <div class="dl__lines">
+      <div class="dl__cur" id="cur-wrap">
+        <span class="dl__cur-base" id="cur">在 Muonify 里播放一首歌</span>
+        <span class="dl__cur-fill" id="cur-fill" aria-hidden="true"><span class="dl__cur-fill-text" id="cur-fill-text"></span></span>
+      </div>
+      <div class="dl__tr" id="tr" hidden></div>
+      <div class="dl__next" id="next"></div>
+    </div>
+
+    <div class="dl__ctl" id="ctl">
+      <button class="dl__btn" id="lock" title="锁定（鼠标穿透）" aria-label="锁定桌面歌词">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.4" y="10.4" width="13.2" height="9.2" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.6 10.2V8.2a3.4 3.4 0 0 1 6.8 0v2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <button class="dl__btn" id="font-down" title="缩小字号" aria-label="缩小字号">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+      </button>
+      <button class="dl__btn" id="font-up" title="放大字号" aria-label="放大字号">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+      </button>
+      <span class="dl__sep" aria-hidden="true"></span>
+      <button class="dl__btn" id="prev" title="上一首" aria-label="上一首">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.4 5.8v12.4a.9.9 0 0 1-1.38.76L9 13.4v4.8a1 1 0 0 1-2 0V5.8a1 1 0 0 1 2 0v4.8l8.02-5.56a.9.9 0 0 1 1.38.76z" fill="currentColor"/></svg>
+      </button>
+      <button class="dl__btn is-play" id="play" title="播放 / 暂停" aria-label="播放或暂停">
+        <svg class="ic-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6a.8.8 0 0 0 1.22.68l10.4-6.8a.8.8 0 0 0 0-1.36L9.22 4.52A.8.8 0 0 0 8 5.2z" fill="currentColor"/></svg>
+        <svg class="ic-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.6" y="5" width="3.6" height="14" rx="1.4" fill="currentColor"/><rect x="13.8" y="5" width="3.6" height="14" rx="1.4" fill="currentColor"/></svg>
+      </button>
+      <button class="dl__btn" id="next" title="下一首" aria-label="下一首">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.6 5.8v12.4a.9.9 0 0 0 1.38.76L15 13.4v4.8a.9.9 0 0 0 2 0V5.8a.9.9 0 0 0-2 0v4.8L6.98 5.04A.9.9 0 0 0 5.6 5.8z" fill="currentColor"/></svg>
+      </button>
+      <span class="dl__sep" aria-hidden="true"></span>
+      <button class="dl__btn" id="close" title="关闭桌面歌词" aria-label="关闭桌面歌词">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
+  <script src="js/desktop-lyric.js"></script>
+</body>
+</html>

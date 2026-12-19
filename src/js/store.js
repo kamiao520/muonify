@@ -43,6 +43,10 @@
     // bg = 卡片背景的不透明度（可以调到 0，只剩文字浮在桌面上）
     // opacity = 整个窗口的不透明度（连文字一起淡）
     mini: { on: false, w: 340, x: null, y: null, alwaysOnTop: true, opacity: 0.96, bg: 1, lyrics: false },
+    // 桌面歌词：独立的置顶歌词条，位置/字号/锁定都记住
+    lyricDesk: { on: false, x: null, y: null, fontSize: 30, locked: false, opacity: 0.96 },
+    // 关闭主窗口时留在托盘（默认关：点 × 就该退出）
+    closeToTray: false,
   };
 
   const state = Object.assign({}, DEFAULTS);
