@@ -1338,6 +1338,35 @@
       })
     );
 
+    /* ---------------- 音效 ---------------- */
+    body.appendChild(U.el('div', { class: 'set-sec__title', text: '音效' }));
+
+    const eqCfg = MU.EQ ? MU.EQ.get() : { on: false };
+    const eqRow = U.el('div', { class: 'modal__row' });
+    const eqLeft = U.el('div');
+    eqLeft.appendChild(U.el('div', { text: '均衡器' }));
+    const eqSub = U.el('small', {
+      text: '当前：' + (MU.EQ ? MU.EQ.presetName() : '平坦') + ' · 10 段增益，关闭时完全旁路',
+    });
+    eqLeft.appendChild(eqSub);
+    eqRow.appendChild(eqLeft);
+    const eqRight = U.el('div', { style: 'display:flex;align-items:center;gap:10px;flex:none' });
+    const eqBtn = U.el('button', { class: 'btn', text: '调整…' });
+    const paintEqSub = () => {
+      if (!MU.EQ) return;
+      eqSub.textContent = '当前：' + MU.EQ.presetName() + ' · 10 段增益，关闭时完全旁路';
+    };
+    eqBtn.addEventListener('click', () => {
+      if (MU.EQ) MU.EQ.open({ onChange: paintEqSub });
+    });
+    eqRight.appendChild(eqBtn);
+    const eqSw = switchEl(!!eqCfg.on, (v) => {
+      if (MU.EQ) MU.EQ.setOn(v);
+    });
+    eqRight.appendChild(eqSw.el);
+    eqRow.appendChild(eqRight);
+    body.appendChild(eqRow);
+
     /* ---------------- 歌词页 / 全局背景 ---------------- */
     body.appendChild(U.el('div', { class: 'set-sec__title', text: '歌词页' }));
 
@@ -1472,10 +1501,48 @@
       })
     );
 
+    /* 离线歌曲：手动下载的在线曲目，单独管理 */
+    const offlineBox = U.el('div', { class: 'cache-box' });
+    const offlineHead = U.el('div', { class: 'cache-head' });
+    const offlineLeft = U.el('div');
+    offlineLeft.appendChild(U.el('div', { text: '离线歌曲' }));
+    offlineLeft.appendChild(U.el('small', { text: '整首下载到本地，断网也能播；删除后下次播放会重新取流' }));
+    offlineHead.appendChild(offlineLeft);
+    const offlineBtn = U.el('button', { class: 'btn cache-clear', text: '管理' });
+    offlineBtn.disabled = !(api && api.mediaList);
+    offlineHead.appendChild(offlineBtn);
+    offlineBox.appendChild(offlineHead);
+    const offlineSum = U.el('div', { class: 'cache-line' });
+    const offlineCount = U.el('span', { class: 'cache-line__name', text: '读取中…' });
+    offlineSum.appendChild(offlineCount);
+    offlineBox.appendChild(offlineSum);
+    body.appendChild(offlineBox);
+
+    const readOffline = () => {
+      if (!api || !api.mediaList) {
+        offlineCount.textContent = '离线管理只在桌面版可用';
+        return Promise.resolve();
+      }
+      return api
+        .mediaList()
+        .then((r) => {
+          if (!r || !r.ok) throw new Error((r && r.error) || '读取失败');
+          const st = r.stats || {};
+          offlineCount.textContent = `${st.count || 0} 首 · ${U.fmtSize(st.bytes || 0)}`;
+          offlineBtn.disabled = !st.count;
+        })
+        .catch((err) => {
+          offlineCount.textContent = '读取失败：' + ((err && err.message) || err);
+        });
+    };
+    readOffline();
+    offlineBtn.addEventListener('click', () => openOfflinePanel(readOffline));
+
     const foot = U.el('div', { class: 'modal__foot' });
 
     // 版本号：从 package.json 读，改一处就够，设置页能直接核对当前跑的是哪版
     // 放在底栏左侧，不占内容高度，滚不滚动都看得见
+    const footLeft = U.el('div', { class: 'set-foot-left' });
     const verEl = U.el('div', { class: 'set-version', text: 'Muonify' });
     if (api && api.version) {
       api
@@ -1485,7 +1552,12 @@
         })
         .catch(() => {});
     }
-    foot.appendChild(verEl);
+    footLeft.appendChild(verEl);
+
+    const updBtn = U.el('button', { class: 'set-update', type: 'button', text: '检查更新' });
+    updBtn.addEventListener('click', () => checkUpdate(updBtn));
+    footLeft.appendChild(updBtn);
+    foot.appendChild(footLeft);
 
     const ok = U.el('button', { class: 'btn btn--primary', text: '完成' });
     ok.addEventListener('click', () => MU.bus.emit('ui:modalClose'));
@@ -1493,6 +1565,124 @@
     body.appendChild(foot);
 
     MU.bus.emit('ui:modal', { content: body });
+  }
+
+  /** 查 GitHub Releases 最新版本；不做静默安装，只把下载页交给用户 */
+  async function checkUpdate(btn) {
+    if (!api || !api.app || !api.app.checkUpdate) {
+      MU.island.notify('检查更新需要桌面版', 'error');
+      return;
+    }
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '检查中…';
+    try {
+      const r = await api.app.checkUpdate();
+      if (!r || !r.ok) {
+        MU.island.notify('检查更新失败：' + ((r && r.error) || '网络不可用'), 'error');
+        return;
+      }
+      if (!r.newer) {
+        MU.island.notify('已是最新版本 ' + r.current, 'done');
+        return;
+      }
+      showUpdateModal(r);
+    } catch (err) {
+      MU.island.notify('检查更新失败：' + ((err && err.message) || '未知错误'), 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  }
+
+  function showUpdateModal(r) {
+    const body = U.el('div', { class: 'update-box' });
+    body.appendChild(U.el('div', { class: 'modal__title', text: '发现新版本 ' + r.latest }));
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text:
+          '当前版本 ' +
+          r.current +
+          (r.published ? ' · 发布于 ' + String(r.published).slice(0, 10) : '') +
+          '。安装包未签名，所以不会在后台静默替换，确认后到 GitHub Releases 下载。',
+      })
+    );
+    if (r.name) body.appendChild(U.el('div', { class: 'update-name', text: r.name }));
+    const row = U.el('div', { class: 'modal__foot' });
+    const later = U.el('button', { class: 'btn', text: '稍后' });
+    later.addEventListener('click', () => MU.bus.emit('ui:modalClose'));
+    const go = U.el('button', { class: 'btn btn--primary', text: '前往 GitHub 下载' });
+    go.addEventListener('click', () => {
+      MU.bus.emit('ui:modalClose');
+      if (r.url && api && api.app) api.app.openExternal(r.url);
+    });
+    row.append(later, go);
+    body.appendChild(row);
+    MU.bus.emit('ui:modal', { content: body });
+  }
+
+  /* ---------------- 离线歌曲管理 ---------------- */
+  async function openOfflinePanel(onChanged) {
+    if (!api || !api.mediaList) {
+      MU.island.notify('离线管理需要桌面版', 'error');
+      return;
+    }
+    const body = U.el('div', { class: 'offline-panel' });
+    body.appendChild(U.el('div', { class: 'modal__title', text: '离线歌曲' }));
+    const sub = U.el('div', { class: 'set-hint', text: '读取中…' });
+    body.appendChild(sub);
+    const list = U.el('div', { class: 'offline-list' });
+    body.appendChild(list);
+    const foot = U.el('div', { class: 'modal__foot' });
+    const done = U.el('button', { class: 'btn btn--primary', text: '完成' });
+    done.addEventListener('click', () => MU.bus.emit('ui:modalClose'));
+    foot.appendChild(done);
+    body.appendChild(foot);
+    MU.bus.emit('ui:modal', { content: body });
+
+    const paint = async () => {
+      let r;
+      try {
+        r = await api.mediaList();
+      } catch (err) {
+        sub.textContent = '读取失败：' + ((err && err.message) || err);
+        return;
+      }
+      if (!r || !r.ok) {
+        sub.textContent = '读取失败';
+        return;
+      }
+      const items = r.list || [];
+      const st = r.stats || {};
+      sub.textContent = items.length
+        ? `${items.length} 首 · ${U.fmtSize(st.bytes || 0)} · 上限 ${U.fmtSize(st.limit || 0)}`
+        : '还没有下载过在线歌曲；在歌曲右键菜单里选「下载到本地」。';
+      list.replaceChildren();
+      for (const it of items) {
+        const row = U.el('div', { class: 'offline-row' });
+        const left = U.el('div', { class: 'offline-row__text' });
+        const meta = it.meta || {};
+        const title = meta.title || '在线缓存 ' + String(it.track || it.key || '').slice(0, 14);
+        left.appendChild(U.el('div', { class: 'offline-row__title truncate', text: title }));
+        const bits = [meta.artist, meta.quality, U.fmtSize(it.size || 0)];
+        left.appendChild(U.el('div', { class: 'offline-row__sub truncate', text: bits.filter(Boolean).join(' · ') }));
+        row.appendChild(left);
+        const del = U.el('button', { class: 'offline-row__del', text: '删除' });
+        del.addEventListener('click', async () => {
+          del.disabled = true;
+          try {
+            await api.mediaRemove(it.key);
+            MU.island.notify('已删除离线歌曲', 'info');
+          } catch {}
+          await paint();
+          if (onChanged) onChanged();
+        });
+        row.appendChild(del);
+        list.appendChild(row);
+      }
+    };
+    paint();
   }
 
   function bindMini() {
@@ -1607,6 +1797,14 @@
     // queue drawer
     $('#pb-queue').addEventListener('click', toggleQueue);
     $('#queue-close').addEventListener('click', () => closeQueue());
+    const queueClear = $('#queue-clear');
+    if (queueClear) {
+      queueClear.addEventListener('click', () => {
+        if (!MU.player.queue.length) return;
+        MU.player.clear();
+        MU.island.notify('队列已清空', 'info');
+      });
+    }
 
     MU.bus.on('player:track', (t) => {
       syncNowPlaying(t);
@@ -1902,6 +2100,8 @@
     if (!list) return;
     const q = MU.player.queue || [];
     $('#queue-sub').textContent = `${q.length} 首` + (MU.player.index >= 0 ? ` · 正在播放第 ${MU.player.index + 1} 首` : '');
+    const clearBtn = $('#queue-clear');
+    if (clearBtn) clearBtn.hidden = !q.length;
     if (!q.length) {
       list.replaceChildren(U.el('div', { class: 'empty', style: 'padding:40px 10px' }, [U.el('div', { class: 'empty__title', text: '队列是空的' })]));
       return;
@@ -1909,6 +2109,8 @@
     const frag = document.createDocumentFragment();
     q.forEach((t, i) => {
       const row = U.el('button', { class: 'queue-row' });
+      row.draggable = true;
+      row.dataset.index = String(i);
       if (i === MU.player.index) row.classList.add('is-current');
       const art = U.el('div', { class: 'queue-row__art' });
       art.appendChild(U.el('img', { src: U.artUrl(t), alt: '' }));
@@ -1921,20 +2123,72 @@
       row.addEventListener('click', () => MU.player.playAt(i));
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        MU.bus.emit('ui:contextmenu', {
-          x: e.clientX,
-          y: e.clientY,
-          items: [
-            { icon: 'play', label: '播放这首', fn: () => MU.player.playAt(i) },
-            { icon: 'close', label: '从队列移除', fn: () => MU.player.removeAt(i) },
-          ],
-        });
+        const items = [
+          { icon: 'play', label: '播放这首', fn: () => MU.player.playAt(i) },
+          { icon: 'back', label: '上移一位', fn: () => MU.player.moveQueue(i, Math.max(0, i - 1)) },
+          { icon: 'next', label: '下移一位', fn: () => MU.player.moveQueue(i, Math.min(q.length - 1, i + 1)) },
+          { sep: true },
+          { icon: 'close', label: '从队列移除', fn: () => MU.player.removeAt(i) },
+        ];
+        MU.bus.emit('ui:contextmenu', { x: e.clientX, y: e.clientY, items });
       });
+
+      /* 拖动排序：落点在行的上半 = 插到它前面，下半 = 插到它后面。
+         行本身是 button，draggable 打开后点击仍然正常。 */
+      row.addEventListener('dragstart', (e) => {
+        queueDragFrom = i;
+        row.classList.add('is-dragging');
+        try {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', String(i));
+        } catch {}
+      });
+      row.addEventListener('dragend', () => {
+        queueDragFrom = -1;
+        row.classList.remove('is-dragging');
+        clearQueueDropMarks();
+      });
+      row.addEventListener('dragover', (e) => {
+        if (queueDragFrom < 0 || queueDragFrom === i) return;
+        e.preventDefault();
+        try {
+          e.dataTransfer.dropEffect = 'move';
+        } catch {}
+        const r = row.getBoundingClientRect();
+        const before = e.clientY < r.top + r.height / 2;
+        clearQueueDropMarks();
+        row.classList.add(before ? 'is-drop-before' : 'is-drop-after');
+      });
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('is-drop-before', 'is-drop-after');
+      });
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        if (queueDragFrom < 0) return;
+        const r = row.getBoundingClientRect();
+        const before = e.clientY < r.top + r.height / 2;
+        let insert = before ? i : i + 1;
+        // 拖动会把原位置空出来，往下挪时目标下标要减一
+        if (queueDragFrom < insert) insert -= 1;
+        const from = queueDragFrom;
+        queueDragFrom = -1;
+        clearQueueDropMarks();
+        if (insert !== from) MU.player.moveQueue(from, insert);
+      });
+
       frag.appendChild(row);
     });
     list.replaceChildren(frag);
     const cur = list.querySelector('.is-current');
     if (cur) cur.scrollIntoView({ block: 'nearest' });
+  }
+
+  let queueDragFrom = -1;
+
+  function clearQueueDropMarks() {
+    for (const el of U.$$('.queue-row.is-drop-before, .queue-row.is-drop-after')) {
+      el.classList.remove('is-drop-before', 'is-drop-after');
+    }
   }
 
   /* ==================== library events ==================== */

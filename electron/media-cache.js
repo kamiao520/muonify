@@ -100,6 +100,7 @@ async function init(dir) {
         type: v.type || 'bin',
         at: Number(v.at) || 0,
         track: typeof v.track === 'string' ? v.track : '',
+        meta: v.meta && typeof v.meta === 'object' ? v.meta : null,
       });
       totalBytes += st.size;
     } catch {}
@@ -229,7 +230,7 @@ function cancelAll() {
  * 后台把整首下下来。已经有缓存、正在下、拿不到长度、太大都直接放弃。
  * 播放不受影响：这是另一条连接，和 media:// 的流互不干扰。
  */
-function prefetch(url, contentType, trackKey) {
+function prefetch(url, contentType, trackKey, meta) {
   if (!ready) return Promise.resolve(false);
   const key = keyOf(url);
   if (index.has(key) || inflight.has(key)) return Promise.resolve(false);
@@ -318,7 +319,14 @@ function prefetch(url, contentType, trackKey) {
           ws.once('close', () => {
             fssync.rename(partFile, finalFile, (err) => {
               if (err) return fail(null);
-              index.set(key, { size, type: ext, at: Date.now(), track: trackKey || '' });
+              index.set(key, {
+                size,
+                type: ext,
+                at: Date.now(),
+                track: trackKey || '',
+                // 曲目信息只给「离线歌曲」列表显示，播放链路不用它
+                meta: meta && typeof meta === 'object' ? meta : null,
+              });
               totalBytes += size;
               scheduleSave();
               spawnPrune();
@@ -381,4 +389,52 @@ async function clear() {
   return before;
 }
 
-module.exports = { init, lookup, lookupTrack, fileFor, bindTrack, touch, touchKey, prefetch, cancelAll, stats, clear, LIMIT, keyOf };
+/** 离线歌曲列表：给设置页的管理面板用，按最近使用排序 */
+function list() {
+  if (!ready) return [];
+  const out = [];
+  for (const [key, v] of index) {
+    if (!v.size) continue;
+    out.push({
+      key,
+      size: v.size,
+      type: v.type,
+      at: v.at || 0,
+      track: v.track || '',
+      meta: v.meta || null,
+    });
+  }
+  out.sort((a, b) => (b.at || 0) - (a.at || 0));
+  return out;
+}
+
+/** 删除一首离线歌曲：只动自己的缓存目录，索引和总量一起扣 */
+async function remove(key) {
+  const hit = index.get(key);
+  if (!hit) return false;
+  try {
+    await fsp.rm(path.join(root, key + '.' + hit.type), { force: true });
+  } catch {}
+  index.delete(key);
+  totalBytes = Math.max(0, totalBytes - (hit.size || 0));
+  scheduleSave();
+  return true;
+}
+
+module.exports = {
+  init,
+  lookup,
+  lookupTrack,
+  fileFor,
+  bindTrack,
+  touch,
+  touchKey,
+  prefetch,
+  cancelAll,
+  stats,
+  list,
+  remove,
+  clear,
+  LIMIT,
+  keyOf,
+};

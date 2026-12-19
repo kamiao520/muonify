@@ -73,6 +73,10 @@ const api = {
   lyricsPickBg: () => ipcRenderer.invoke('lyrics:pickBg'),
   // 播放前查一下这首歌有没有本地缓存（命中返回 media://cached?...）
   mediaCachedUrl: (q) => ipcRenderer.invoke('media:cachedUrl', q),
+  // 离线下载：整首落盘 / 列表 / 删除
+  mediaDownload: (song) => ipcRenderer.invoke('media:download', song),
+  mediaList: () => ipcRenderer.invoke('media:list'),
+  mediaRemove: (key) => ipcRenderer.invoke('media:remove', key),
   onMediaCleared: (cb) => {
     const fn = () => cb();
     ipcRenderer.on('media:cleared', fn);
@@ -257,9 +261,11 @@ const api = {
     },
   },
 
-  // 应用级：托盘 / 关闭行为
+  // 应用级：托盘 / 关闭行为 / 更新检查
   app: {
     setCloseToTray: (on) => ipcRenderer.invoke('app:setCloseToTray', on),
+    checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
+    openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
     onCmd: (cb) => {
       const fn = (_e, cmd) => cb(cmd);
       ipcRenderer.on('app:cmd', fn);

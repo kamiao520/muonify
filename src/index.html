@@ -326,7 +326,10 @@
       <div class="queue__title">播放队列</div>
       <div class="queue__sub" id="queue-sub">0 首</div>
     </div>
-    <button class="icon-btn" id="queue-close"><svg class="ic"><use href="#i-close"/></svg></button>
+    <div class="queue__acts">
+      <button class="queue__clear" id="queue-clear" hidden>清空</button>
+      <button class="icon-btn" id="queue-close"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
   </header>
   <div class="queue__list" id="queue-list"></div>
 </aside>
@@ -366,6 +369,7 @@
 <script src="js/views.js"></script>
 <script src="js/stats-view.js"></script>
 <script src="js/sleep.js"></script>
+<script src="js/eq.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

@@ -272,6 +272,12 @@
       { icon: 'play', label: '立即播放', fn: () => playTrackIn(track, MU.player.queue.length ? MU.player.queue : [track]) },
       { icon: 'queue', label: '下一首播放', fn: () => MU.player.enqueueNext(track) },
       { icon: 'plus-circle', label: '加入队列', fn: () => MU.player.enqueueLast(track) },
+    ];
+    // 在线歌曲可以整首落到本地；下次播放连平台取流都省了
+    if (track.isRemote && track.sourceId && MU.sources && MU.sources.download) {
+      items.push({ icon: 'download', label: '下载到本地', fn: () => MU.sources.download(track) });
+    }
+    items.push(
       { sep: true },
       {
         icon: MU.library.isLiked(track.id) ? 'heart-fill' : 'heart',
@@ -282,7 +288,7 @@
         },
       },
       { icon: 'lyrics', label: '查看歌词', fn: () => { playTrackIn(track, [track]); setTimeout(() => MU.lyricsView.openStage(), 260); } },
-    ];
+    );
     // 在线歌曲没有本地文件，这条菜单对它没意义
     if (window.muonium && window.muonium.isElectron && !track.isRemote) {
       items.push({ sep: true });

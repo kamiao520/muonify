@@ -1491,6 +1491,60 @@ ipcMain.handle('media:cachedUrl', async (_e, q) => {
   return hit ? 'media://cached?k=' + encodeURIComponent(hit.key) : '';
 });
 
+/* 手动下载一首：取流后整首落盘，和播放时的后台缓存共用一套索引。
+   prefetch 失败会自己删掉 .part（见 media-cache.js fail()），不会留半截文件。 */
+ipcMain.handle('media:download', async (_e, song) => {
+  try {
+    if (!song || !song.sourceId || !song.id) return { ok: false, error: '缺少曲目信息' };
+    if (mediaReady) await mediaReady;
+    if (!sources.sources.size) await sources.loadAll();
+    const quality = song.quality || '';
+    const trackKey = `${song.sourceId}:${song.id}:${quality}`;
+    const hit = mediaCache.lookupTrack(trackKey);
+    if (hit) return { ok: true, cached: true, key: hit.key, bytes: hit.size };
+
+    // getUrl 回 { url, quality, bitrate, format, size, trial }
+    const out = await sources.getUrl(song.sourceId, { id: song.id, title: song.title, raw: song.raw }, quality);
+    if (!out || !out.url) return { ok: false, error: '取流失败' };
+
+    // 缓存文件靠扩展名出 MIME：优先用平台报的格式，拿不到再让 url 自己决定
+    const fmt = String(out.format || '').toLowerCase();
+    const typeByFmt = {
+      mp3: 'audio/mpeg',
+      flac: 'audio/flac',
+      m4a: 'audio/mp4',
+      mp4: 'audio/mp4',
+      aac: 'audio/aac',
+      ogg: 'audio/ogg',
+      opus: 'audio/ogg',
+      wav: 'audio/wav',
+    };
+    const ok = await mediaCache.prefetch(out.url, typeByFmt[fmt] || '', trackKey, {
+      title: song.title || '',
+      artist: song.artist || '',
+      album: song.album || '',
+      sourceId: song.sourceId,
+      quality: out.quality || quality,
+      manual: true,
+    });
+    if (!ok) return { ok: false, error: '下载失败' };
+    const saved = mediaCache.lookup(out.url);
+    return { ok: true, key: mediaCache.keyOf(out.url), bytes: saved ? saved.size : 0 };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('media:list', async () => {
+  if (mediaReady) await mediaReady;
+  return { ok: true, list: mediaCache.list(), stats: await mediaCache.stats() };
+});
+
+ipcMain.handle('media:remove', async (_e, key) => {
+  const ok = await mediaCache.remove(key);
+  return { ok, stats: await mediaCache.stats() };
+});
+
 /* 两部分合起来算一份：Chromium 的网页缓存 + 我们自己落的音乐缓存 */
 async function cacheSnapshot() {
   const snap = await cacheManager.stats(cacheBase());
@@ -2062,6 +2116,50 @@ function createTray() {
 ipcMain.handle('app:setCloseToTray', (_e, on) => {
   closeToTray = !!on;
   return closeToTray;
+});
+
+/* ---------------- 更新检查 ----------------
+   不做静默自动安装：安装包没有签名，后台替换 exe 反而更危险。
+   这里只查 GitHub Releases 的最新版本，把下载页交给用户点。 */
+const UPDATE_REPO = 'kamiao520/muonify';
+
+function cmpVersion(a, b) {
+  const pa = String(a || '').split('.').map((n) => Number(n) || 0);
+  const pb = String(b || '').split('.').map((n) => Number(n) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+ipcMain.handle('app:checkUpdate', async () => {
+  try {
+    const res = await net.fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
+      headers: { 'User-Agent': 'Muonify', Accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) return { ok: false, error: 'HTTP ' + res.status };
+    const data = await res.json();
+    const latest = String((data && data.tag_name) || '').replace(/^v/i, '');
+    const current = app.getVersion();
+    return {
+      ok: true,
+      current,
+      latest,
+      newer: !!latest && cmpVersion(latest, current) > 0,
+      url: (data && data.html_url) || '',
+      name: (data && data.name) || '',
+      published: (data && data.published_at) || '',
+    };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('app:openExternal', (_e, url) => {
+  if (typeof url !== 'string' || !/^https:\/\//i.test(url)) return { ok: false };
+  shell.openExternal(url);
+  return { ok: true };
 });
 
 app.on('before-quit', () => {

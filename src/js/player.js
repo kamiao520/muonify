@@ -13,6 +13,10 @@
   // 但提前把音量收到 0，再接下一首的淡入，接缝比硬切自然得多
   const END_FADE_MS = 1400;
 
+  // 10 段均衡：频率点和 eq.js 里的一致
+  const EQ_BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+  const EQ_FLAT = EQ_BANDS.map(() => 0);
+
   class Player {
     constructor() {
       this.audio = new Audio();
@@ -56,7 +60,23 @@
         // 512 点：低频分辨率足够做鼓点检测，节奏画面才不会"乱踩"
         this.analyser.fftSize = 512;
         this.analyser.smoothingTimeConstant = 0.55;
-        this.sourceNode.connect(this.analyser);
+        // 均衡器串在 source 和 analyser 之间：节奏画面看到的也是调过之后的声音
+        const eq = (MU.state && MU.state.eq) || null;
+        const gains = eq && Array.isArray(eq.gains) && eq.gains.length === EQ_BANDS.length ? eq.gains : EQ_FLAT;
+        this.eqGains = gains.slice();
+        this.eqFilters = [];
+        let node = this.sourceNode;
+        EQ_BANDS.forEach((freq, i) => {
+          const f = this.ctx.createBiquadFilter();
+          f.type = 'peaking';
+          f.frequency.value = freq;
+          f.Q.value = 1.1;
+          f.gain.value = eq && eq.on ? Number(gains[i]) || 0 : 0;
+          node.connect(f);
+          node = f;
+          this.eqFilters.push(f);
+        });
+        node.connect(this.analyser);
         this.analyser.connect(this.gain);
         this.gain.connect(this.ctx.destination);
       } catch (err) {
@@ -64,6 +84,19 @@
         console.warn('[player] audio graph unavailable', err);
         this.ctx = null;
       }
+    }
+
+    /* 均衡器开关/拉杆变化时调用。图还没建就只记下来，
+       等 ensureGraph 时按 state 里的值初始化。 */
+    applyEq(gains, on) {
+      if (Array.isArray(gains)) this.eqGains = gains.slice();
+      if (!this.eqFilters || !this.eqFilters.length) return;
+      const list = this.eqGains || EQ_FLAT;
+      this.eqFilters.forEach((f, i) => {
+        try {
+          f.gain.value = on ? Number(list[i]) || 0 : 0;
+        } catch {}
+      });
     }
 
     bindAudio() {
@@ -282,6 +315,22 @@
         if (this.queue.length && this.playing) this.load(this.queue[this.index], true);
         else if (!this.queue.length) this.clear();
       }
+      MU.bus.emit('player:queue', this.queue);
+      this.saveQueue();
+    }
+
+    /** 拖动重排：把第 from 首挪到新位置 to（to 是挪走之后的数组下标） */
+    moveQueue(from, to) {
+      const n = this.queue.length;
+      if (from < 0 || from >= n || to < 0 || to >= n || from === to) return;
+      const [item] = this.queue.splice(from, 1);
+      this.queue.splice(to, 0, item);
+      // 当前播放的那首跟着走，别把高亮留在原来的行号上
+      if (this.index === from) this.index = to;
+      else if (from < this.index && to >= this.index) this.index--;
+      else if (from > this.index && to <= this.index) this.index++;
+      // 顺序变了，随机牌堆里存的旧下标全部作废
+      this._shuffleBag = null;
       MU.bus.emit('player:queue', this.queue);
       this.saveQueue();
     }

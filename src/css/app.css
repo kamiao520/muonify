@@ -3579,3 +3579,236 @@ html[data-theme="light"] .srcpanel__card {
   transition-timing-function: var(--spring-pop);
 }
 
+
+/* ==================== 均衡器 ==================== */
+.eq-panel {
+  width: min(620px, 92vw);
+}
+.eq-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.eq-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.eq-top small {
+  display: block;
+  margin-top: 3px;
+  color: var(--tx-3);
+  font-size: 11.5px;
+}
+.eq-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.eq-chip {
+  padding: 5px 11px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--glass-1);
+  color: var(--tx-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), border-color var(--dur-1);
+}
+.eq-chip:hover {
+  color: var(--tx-1);
+  border-color: var(--hairline-strong);
+}
+.eq-chip.is-active {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--accent-soft);
+}
+.eq-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 4px 0 2px;
+  transition: opacity var(--dur-2) var(--ease-out);
+}
+.eq-panel.is-off .eq-rows {
+  opacity: 0.42;
+  pointer-events: none;
+}
+.eq-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.eq-row .slider {
+  flex: 1;
+  min-width: 0;
+}
+.eq-hz {
+  width: 44px;
+  flex: none;
+  color: var(--tx-3);
+  font-size: 12px;
+  font-family: var(--font-num);
+}
+.eq-db {
+  width: 40px;
+  flex: none;
+  text-align: right;
+  color: var(--tx-2);
+  font-size: 12px;
+  font-family: var(--font-num);
+}
+.eq-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 2px;
+}
+.eq-foot .set-hint {
+  flex: 1;
+  margin: 0;
+}
+
+/* ==================== 播放队列：清空与拖动排序 ==================== */
+.queue__acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.queue__clear {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--tx-3);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color var(--dur-1), border-color var(--dur-1), background var(--dur-1);
+}
+.queue__clear:hover {
+  color: var(--tx-1);
+  border-color: var(--hairline-strong);
+  background: var(--glass-2);
+}
+.queue-row.is-dragging {
+  opacity: 0.42;
+}
+.queue-row.is-drop-before {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+.queue-row.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.queue-row[draggable="true"] {
+  cursor: grab;
+}
+.queue-row[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+/* ==================== 设置底栏 / 更新提示 ==================== */
+.set-foot-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.set-update {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.set-update:hover {
+  text-decoration: underline;
+}
+.set-update:disabled {
+  color: var(--tx-3);
+  cursor: default;
+  text-decoration: none;
+}
+.update-name {
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--tx-1);
+}
+
+/* ==================== 离线歌曲管理 ==================== */
+.offline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 46vh;
+  overflow: auto;
+  margin-top: 4px;
+}
+.offline-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--glass-1);
+}
+.offline-row__text {
+  min-width: 0;
+  flex: 1;
+}
+.offline-row__title {
+  font-size: 13px;
+  color: var(--tx-1);
+}
+.offline-row__sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--tx-3);
+}
+.offline-row__del {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--tx-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color var(--dur-1), border-color var(--dur-1);
+}
+.offline-row__del:hover {
+  color: #ff6b6b;
+  border-color: rgba(255, 107, 107, 0.45);
+}
+.offline-row__del:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 均衡器面板里的拉杆：glass.css 的默认滑块拇指只在悬停时出现，
+   放在这里是「一排看不见的线」，必须单独给一套常显样式 */
+.eq-panel input[type="range"].slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 99px;
+  background: linear-gradient(to right, var(--accent) var(--fill, 50%), var(--hairline-strong) var(--fill, 50%));
+  outline: none;
+  cursor: pointer;
+}
+.eq-panel input[type="range"].slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--accent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  opacity: 1;
+  cursor: grab;
+}

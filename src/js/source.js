@@ -616,6 +616,40 @@
   }
   if (api && api.onMediaCleared) api.onMediaCleared(dropCachedUrls);
 
+  /** 手动下载一首在线歌曲：走宿主 media:download，完成后下次播放直接读本地 */
+  async function download(track) {
+    if (!track || !track.isRemote) {
+      MU.island.notify('本地歌曲本来就在硬盘上', 'info');
+      return;
+    }
+    if (!api || !api.mediaDownload) {
+      MU.island.notify('下载需要桌面版', 'error');
+      return;
+    }
+    const title = track.title || track.name || '这首歌';
+    const quality = qualityOf(track.sourceId);
+    MU.island.notify('开始下载《' + title + '》', 'download');
+    try {
+      const res = await api.mediaDownload({
+        sourceId: track.sourceId,
+        id: track.id,
+        title,
+        artist: track.artist,
+        album: track.album,
+        raw: track.raw,
+        quality,
+      });
+      if (!res || !res.ok) {
+        MU.island.notify('下载失败：' + ((res && res.error) || '未知错误'), 'error');
+        return;
+      }
+      MU.island.notify(res.cached ? '这首已经在本地了' : '《' + title + '》已下载', 'done');
+      MU.bus.emit('media:cached');
+    } catch (err) {
+      MU.island.notify('下载失败：' + ((err && err.message) || '未知错误'), 'error');
+    }
+  }
+
   window.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => init(false), 800);
   });
@@ -640,6 +674,7 @@
     nameOf,
     setActive,
     adopt,
+    download,
     // 平台喜欢
     likedSongs,
     likeSong,
