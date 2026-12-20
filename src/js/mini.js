@@ -26,7 +26,20 @@
     prev: $('prev'),
     next: $('next'),
     close: $('close'),
+    lock: $('lock'),
   };
+
+  /* 锁定后整窗鼠标穿透由主进程切换，这里只管图标状态和「别拖、别展开」 */
+  let locked = false;
+
+  function applyLock(ui) {
+    locked = !!(ui && ui.locked);
+    const accel = (ui && ui.hotkey) || '';
+    el.root.classList.toggle('is-locked', locked);
+    el.lock.classList.toggle('is-on', locked);
+    el.lock.setAttribute('aria-pressed', locked ? 'true' : 'false');
+    el.lock.title = locked ? '已锁定 · ' + (accel ? accel + ' 解锁' : '快捷键解锁') : '锁定（鼠标穿透）';
+  }
 
   function fmt(sec) {
     const s = Math.max(0, Math.floor(sec || 0));
@@ -141,12 +154,16 @@
     api.mini.cmd({ type: 'toggleLyrics' });
   });
   el.close.addEventListener('click', () => api.mini.close());
+  el.lock.addEventListener('click', () => {
+    if (api.mini && api.mini.setLocked) api.mini.setLocked(!locked);
+  });
 
   /* 拖拽：不用 -webkit-app-region，那个会把鼠标事件整片吞掉，
      导致 hover 出不来控制条、双击也收不起来。这里自己算位移。 */
   let drag = null;
 
   el.root.addEventListener('mousedown', (e) => {
+    if (locked) return;
     if (e.button !== 0) return;
     if (e.target.closest('button') || e.target.closest('.mini__seek')) return;
     drag = { sx: e.screenX, sy: e.screenY, wx: 0, wy: 0, ready: false };
@@ -175,6 +192,7 @@
 
   // 双击空白处也能收起，跟大多数小窗一个习惯
   el.root.addEventListener('dblclick', (e) => {
+    if (locked) return;
     if (e.target.closest('button') || e.target.closest('.mini__seek')) return;
     api.mini.close();
   });
@@ -195,6 +213,8 @@
 
   el.root.addEventListener('mouseenter', () => {
     clearTimeout(idleTimer);
+    // 锁定时鼠标随手划过不该把窗口撑开
+    if (locked) return;
     setExpanded(true);
   });
 
@@ -208,6 +228,7 @@
   applySize();
 
   if (api && api.mini) {
+    if (api.mini.onUi) api.mini.onUi((ui) => applyLock(ui));
     api.mini.onState(render);
     // 打开时先要一次当前状态，别等到下次切歌才有内容。
     // 注意要用 cmd 通道：mini:push 是主窗口->悬浮窗的单向广播，

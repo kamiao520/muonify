@@ -217,6 +217,19 @@ const api = {
     commit: () => ipcRenderer.send('mini:commit'),
     push: (payload) => ipcRenderer.send('mini:push', payload),
     cmd: (cmd) => ipcRenderer.send('mini:cmd', cmd),
+    // 锁定 = 整窗鼠标穿透，解锁走托盘或全局快捷键
+    setLocked: (on) => ipcRenderer.invoke('mini:setLocked', on),
+    setLockHotkey: (accel) => ipcRenderer.invoke('mini:setLockHotkey', accel),
+    onUi: (cb) => {
+      const fn = (_e, ui) => cb(ui);
+      ipcRenderer.on('mini:ui', fn);
+      return () => ipcRenderer.removeListener('mini:ui', fn);
+    },
+    onLocked: (cb) => {
+      const fn = (_e, on) => cb(on);
+      ipcRenderer.on('mini:locked', fn);
+      return () => ipcRenderer.removeListener('mini:locked', fn);
+    },
     onMoved: (cb) => {
       const fn = (_e, p) => cb(p);
       ipcRenderer.on('mini:moved', fn);

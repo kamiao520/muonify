@@ -702,6 +702,10 @@
       // 背景单独一档：0 = 完全透明，只剩文字和封面
       bg: typeof m.bg === 'number' ? m.bg : 1,
       lyrics: !!m.lyrics,
+      // 锁定后整窗鼠标穿透，玩游戏时鼠标划过不挡视角
+      locked: !!m.locked,
+      // 解锁用的全局快捷键：Ctrl+Alt+M 常被占用，默认用 Shift+K
+      lockHotkey: typeof m.lockHotkey === 'string' ? m.lockHotkey : 'Ctrl+Alt+Shift+K',
     };
   }
 
@@ -868,6 +872,12 @@
     if (!btn) return;
     btn.classList.toggle('is-active', miniState.open);
     btn.title = miniState.open ? '关闭桌面悬浮窗' : '打开桌面悬浮窗';
+  }
+
+  /** 锁定：整窗鼠标穿透真正由主进程切，这里只存状态并转给悬浮窗 */
+  function setMiniLock(on) {
+    saveMini({ locked: !!on });
+    if (miniState.open && api && api.mini && api.mini.setLocked) api.mini.setLocked(!!on);
   }
 
   /** 歌词开关：主窗口和悬浮窗上的按钮都走这里，保证只有一份状态 */
@@ -1392,6 +1402,50 @@
     document.addEventListener('keydown', onKey, true);
   }
 
+  /** 悬浮窗锁定/解锁快捷键：单独存一份，和游戏或其他软件撞了可以只换它 */
+  function captureMiniHotkey(btn) {
+    if (btn.classList.contains('is-recording')) return;
+    const old = btn.textContent;
+    btn.classList.add('is-recording');
+    btn.textContent = '按下组合键…';
+
+    const finish = (text) => {
+      document.removeEventListener('keydown', onKey, true);
+      btn.classList.remove('is-recording');
+      btn.textContent = text;
+    };
+    const onKey = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        finish(old);
+        return;
+      }
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        saveMini({ lockHotkey: '' });
+        if (api && api.mini && api.mini.setLockHotkey) api.mini.setLockHotkey('').catch(() => {});
+        finish('未设置');
+        return;
+      }
+      const accel = accelFromEvent(e);
+      if (!accel) {
+        btn.textContent = '需要 Ctrl / Alt / Win';
+        return;
+      }
+      saveMini({ lockHotkey: accel });
+      if (api && api.mini && api.mini.setLockHotkey) {
+        api.mini
+          .setLockHotkey(accel)
+          .then((r) => {
+            if (!r || !r.registered) MU.island.notify('快捷键被占用：' + accel + '，锁上后只能从托盘解锁', 'error');
+          })
+          .catch(() => {});
+      }
+      finish(accel);
+    };
+    document.addEventListener('keydown', onKey, true);
+  }
+
   const dlStates = new Map(); // jobId -> state（只用来判断状态跳变）
 
   function bindDownloads() {
@@ -1710,6 +1764,28 @@
     });
     topRow.appendChild(topSw.el);
     body.appendChild(topRow);
+
+    // 锁定：和桌面歌词同一套，整窗鼠标穿透，游戏里鼠标划过不挡视角
+    const lockRow = U.el('div', { class: 'modal__row' });
+    const lockLeft = U.el('div');
+    lockLeft.appendChild(U.el('div', { text: '锁定（鼠标穿透）' }));
+    lockLeft.appendChild(U.el('small', { text: '玩游戏时鼠标划过不挡视角；锁上后靠下面的快捷键解锁' }));
+    lockRow.appendChild(lockLeft);
+    const lockSw = switchEl(cfg.locked, (v) => setMiniLock(v));
+    lockSw.el.dataset.miniLock = '1';
+    lockRow.appendChild(lockSw.el);
+    body.appendChild(lockRow);
+
+    // 解锁快捷键：默认 Ctrl+Alt+Shift+K（Ctrl+Alt+M 常被别的软件占着）
+    const hotRow = U.el('div', { class: 'modal__row' });
+    const hotLeft = U.el('div');
+    hotLeft.appendChild(U.el('div', { text: '锁定 / 解锁快捷键' }));
+    hotLeft.appendChild(U.el('small', { text: '和游戏或其他软件冲突就换一个；被占用时会提示' }));
+    hotRow.appendChild(hotLeft);
+    const hotBtn = U.el('button', { class: 'sc-capture', type: 'button', text: cfg.lockHotkey || '未设置' });
+    hotBtn.addEventListener('click', () => captureMiniHotkey(hotBtn));
+    hotRow.appendChild(hotBtn);
+    body.appendChild(hotRow);
 
     body.appendChild(
       U.el('div', {
@@ -2951,11 +3027,38 @@
 
     api.mini.onMoved(({ x, y }) => saveMini({ x, y }));
 
+    api.mini.onLocked((on) => {
+      saveMini({ locked: !!on });
+      // 设置页正开着的话把开关也拨过去，别和托盘 / 快捷键对不上
+      const sw = document.querySelector('.settings .switch[data-mini-lock]');
+      if (sw) {
+        sw.classList.toggle('is-on', !!on);
+        sw.setAttribute('aria-checked', on ? 'true' : 'false');
+      }
+      if (on && miniState.open) {
+        const accel = miniConfig().lockHotkey;
+        MU.island.notify('悬浮窗已锁定（鼠标穿透）· ' + (accel ? accel + ' 解锁' : '从托盘解锁'), 'info');
+      }
+    });
+
     api.mini.onClosed(() => {
       miniState.open = false;
       saveMini({ on: false });
       syncMiniButton();
     });
+
+    // 解锁快捷键交给主进程注册；被占用时提示一句，锁上后还能从托盘解
+    if (api.mini.setLockHotkey) {
+      const accel = miniConfig().lockHotkey;
+      api.mini
+        .setLockHotkey(accel)
+        .then((r) => {
+          if (accel && r && r.registered === false) {
+            MU.island.notify('悬浮窗解锁快捷键被占用：' + accel + '，可在设置里换一个', 'error');
+          }
+        })
+        .catch(() => {});
+    }
 
     // 上次是开着的话，启动时自动恢复
     if (miniConfig().on) {

@@ -307,7 +307,8 @@ body {
 }
 
 .mini__ctl button,
-.mini__close {
+.mini__close,
+.mini__lock {
   display: grid;
   place-items: center;
   width: 26px;
@@ -322,13 +323,15 @@ body {
 }
 
 .mini__ctl button:hover,
-.mini__close:hover {
+.mini__close:hover,
+.mini__lock:hover {
   background: rgba(255, 255, 255, 0.1);
   color: #fff;
 }
 
 .mini__ctl button:active,
-.mini__close:active {
+.mini__close:active,
+.mini__lock:active {
   transform: scale(0.92);
 }
 
@@ -372,6 +375,42 @@ body {
 
 .mini:hover .mini__close:hover {
   opacity: 1;
+}
+
+/* 锁定：整窗鼠标穿透，只留一个锁图标当状态，控件淡出 */
+.mini__lock {
+  position: absolute;
+  z-index: 2;
+  right: 28px;
+  top: 4px;
+  width: 20px;
+  height: 20px;
+  opacity: 0.4;
+  transition: opacity var(--dur) ease, background var(--dur) ease, color var(--dur) ease;
+}
+
+.mini__lock svg {
+  width: 12px;
+  height: 12px;
+}
+
+.mini:hover .mini__lock {
+  opacity: 0.8;
+}
+
+.mini:hover .mini__lock:hover {
+  opacity: 1;
+}
+
+.mini.is-locked .mini__lock {
+  opacity: 0.9;
+  color: var(--accent);
+}
+
+.mini.is-locked .mini__ctl,
+.mini.is-locked .mini__close {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* ---------------- size variants ---------------- */

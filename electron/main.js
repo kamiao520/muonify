@@ -135,6 +135,11 @@ let miniSize = { w: 340, h: 102 };
 let miniHasLyrics = false;
 // 鼠标悬停展开的详情态：高度多一截，底边固定往上长
 let miniExpanded = false;
+// 锁定后整窗鼠标穿透：游戏里鼠标划过这里不会挡住视角
+let miniLocked = false;
+// 解锁用的全局快捷键；Ctrl+Alt+M 常被别的软件占用，默认用更冷门的组合
+let miniLockAccel = 'Ctrl+Alt+Shift+K';
+let miniLockHotkeyOk = false;
 
 /** 以窗口真实尺寸为准，避免高 DPI 下 1-2px 的取整差被当成「尺寸被改了」 */
 function rememberMiniSize() {
@@ -227,6 +232,7 @@ function defaultMiniPos(w, h) {
 
 function createMini(opts) {
   opts = opts || {};
+  if (opts.locked !== undefined) miniLocked = !!opts.locked;
   if (opts.lyrics !== undefined) miniHasLyrics = !!opts.lyrics;
   const w = Math.round(Math.min(560, Math.max(240, opts.w || 340)));
   const h = miniHeightFor(w, opts.lyrics, miniExpanded);
@@ -240,6 +246,7 @@ function createMini(opts) {
     miniWin.setAlwaysOnTop(opts.alwaysOnTop !== false, 'screen-saver');
     miniWin.setOpacity(clampOpacity(opts.opacity));
     if (!miniWin.isVisible()) miniWin.showInactive();
+    applyMiniLock();
     return miniWin;
   }
 
@@ -277,7 +284,9 @@ function createMini(opts) {
   miniWin.loadFile(path.join(__dirname, '..', 'src', 'mini.html'));
 
   miniWin.once('ready-to-show', () => {
-    if (miniWin) miniWin.showInactive(); // 不抢主窗口/游戏的焦点
+    if (!miniWin) return;
+    miniWin.showInactive(); // 不抢主窗口/游戏的焦点
+    applyMiniLock();
   });
 
   miniWin.on('moved', () => {
@@ -314,8 +323,9 @@ function placeMini(x, y) {
 }
 
 function syncMini(opts) {
-  if (!miniWin || miniWin.isDestroyed()) return;
   opts = opts || {};
+  if (opts.locked !== undefined) miniLocked = !!opts.locked;
+  if (!miniWin || miniWin.isDestroyed()) return;
   if (opts.lyrics !== undefined) miniHasLyrics = !!opts.lyrics;
   const w = Math.round(Math.min(560, Math.max(240, opts.w || miniWin.getBounds().width)));
   const h = miniHeightFor(w, miniHasLyrics, miniExpanded);
@@ -333,6 +343,26 @@ function syncMini(opts) {
   }
   if (opts.alwaysOnTop !== undefined) miniWin.setAlwaysOnTop(!!opts.alwaysOnTop, 'screen-saver');
   if (opts.opacity !== undefined) miniWin.setOpacity(clampOpacity(opts.opacity));
+  if (opts.locked !== undefined) applyMiniLock();
+}
+
+/** 锁定后整窗鼠标穿透：鼠标能划过去，游戏照常收视角；解锁走托盘或 Ctrl+Alt+M */
+function applyMiniLock() {
+  if (!miniWin || miniWin.isDestroyed()) return;
+  try {
+    // forward:true 让移动消息仍然进页面，悬停高亮不受影响
+    miniWin.setIgnoreMouseEvents(miniLocked, { forward: true });
+  } catch {}
+  if (miniWin.webContents && !miniWin.webContents.isDestroyed()) {
+    miniWin.webContents.send('mini:ui', { locked: miniLocked, hotkey: miniLockAccel });
+  }
+  refreshTrayMenu();
+}
+
+function setMiniLocked(on) {
+  miniLocked = !!on;
+  applyMiniLock();
+  if (win && !win.isDestroyed()) win.webContents.send('mini:locked', miniLocked);
 }
 
 function closeMini() {
@@ -722,6 +752,7 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   registerLyricShortcut();
+  registerMiniShortcut();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -2160,7 +2191,21 @@ ipcMain.handle('mini:sync', (_e, opts) => {
 ipcMain.handle('mini:info', () => {
   if (!miniWin || miniWin.isDestroyed()) return { open: false };
   const b = miniWin.getBounds();
-  return { open: true, x: b.x, y: b.y, w: b.width, h: b.height };
+  return { open: true, x: b.x, y: b.y, w: b.width, h: b.height, locked: miniLocked };
+});
+
+ipcMain.handle('mini:setLocked', (_e, on) => {
+  setMiniLocked(!!on);
+  return { ok: true, locked: miniLocked };
+});
+
+// 锁定/解锁快捷键可换：和游戏或别的软件撞了就换一个
+ipcMain.handle('mini:setLockHotkey', (_e, accel) => {
+  const registered = registerMiniShortcut(accel);
+  if (miniWin && !miniWin.isDestroyed() && miniWin.webContents && !miniWin.webContents.isDestroyed()) {
+    miniWin.webContents.send('mini:ui', { locked: miniLocked, hotkey: miniLockAccel });
+  }
+  return { ok: true, registered, accel: miniLockAccel, hotkeyOk: miniLockHotkeyOk };
 });
 
 // 播放状态：主窗口 -> 悬浮窗
@@ -2456,6 +2501,13 @@ function refreshTrayMenu() {
           if (win && !win.isDestroyed()) win.webContents.send('lyric:locked', lyricCfg.locked);
         },
       },
+      {
+        label: '锁定悬浮窗（鼠标穿透）',
+        type: 'checkbox',
+        checked: miniLocked,
+        enabled: !!(miniWin && !miniWin.isDestroyed()),
+        click: (item) => setMiniLocked(!!item.checked),
+      },
       { type: 'separator' },
       {
         label: '退出',
@@ -2663,6 +2715,27 @@ function registerLyricShortcut() {
       if (win && !win.isDestroyed()) win.webContents.send('lyric:locked', lyricCfg.locked);
     });
   } catch {}
+}
+
+/** 悬浮窗锁定后同样点不到自己，靠这个组合键切回来；被占用时返回 false */
+function registerMiniShortcut(accel) {
+  const next = String(accel == null ? miniLockAccel : accel).trim();
+  try {
+    if (miniLockAccel) globalShortcut.unregister(miniLockAccel);
+  } catch {}
+  miniLockAccel = next;
+  miniLockHotkeyOk = false;
+  if (!next) return false;
+  try {
+    miniLockHotkeyOk = globalShortcut.register(next, () => {
+      if (!miniWin || miniWin.isDestroyed()) return;
+      setMiniLocked(!miniLocked);
+    });
+  } catch {
+    miniLockHotkeyOk = false;
+  }
+  if (!miniLockHotkeyOk) console.warn('[mini] 锁定快捷键被占用：' + next);
+  return miniLockHotkeyOk;
 }
 
 /* ---------------- 全局快捷键（设置里可改） ---------------- */
