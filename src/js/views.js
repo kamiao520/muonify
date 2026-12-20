@@ -76,11 +76,6 @@
     return b;
   }
 
-  function statusOf(track) {
-    const liked = MU.library.isLiked(track.id);
-    return { liked };
-  }
-
   /* ---------------- song table ---------------- */
 
   function renderSongTable(tracks, opts) {

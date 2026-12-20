@@ -1078,6 +1078,24 @@
     api.app.setCloseToTray(!!MU.state.closeToTray).catch(() => {});
     // 上次开着的全局快捷键，启动时重新注册
     applyShortcuts(true);
+    // Discord 状态也按上次保存的配置接上
+    applyDiscord(true);
+    applyScrobble();
+    // 局域网遥控：上次开着就自动恢复；手机端命令转发到同一份播放状态
+    applyRemote().then((r) => {
+      if (r && r.ok && r.running) pushRemoteState(true);
+    });
+    if (api.remote) {
+      api.remote.onCmd(({ cmd, value }) => {
+        if (!cmd) return;
+        if (cmd === 'toggle') MU.player.toggle();
+        else if (cmd === 'prev') MU.player.prev();
+        else if (cmd === 'next') MU.player.next();
+        else if (cmd === 'seek') MU.player.seekRatio(U.clamp(Number(value) || 0, 0, 1));
+        else if (cmd === 'volume') MU.player.setVolume(U.clamp(Number(value) || 0, 0, 1));
+        pushRemoteState(true);
+      });
+    }
     // 托盘菜单里的播放控制：和悬浮窗一样转发到同一份播放状态
     api.app.onCmd((cmd) => {
       if (!cmd) return;
@@ -1113,6 +1131,189 @@
         return r;
       })
       .catch(() => null);
+  }
+
+  /* ==================== Discord Rich Presence ==================== */
+  function discordCfg() {
+    const d = MU.state.discord || {};
+    return { on: !!d.on, clientId: String(d.clientId || '').trim() };
+  }
+
+  function applyDiscord(silent) {
+    if (!api || !api.discord) return Promise.resolve(null);
+    return api.discord
+      .configure(discordCfg())
+      .then((r) => {
+        if (!silent && r && r.error) MU.island.notify('Discord：' + r.error, 'error');
+        if (r && r.enabled && r.connected) pushDiscord();
+        return r;
+      })
+      .catch(() => null);
+  }
+
+  /** 把当前曲目交给主进程写进 Discord 活动；暂停时去掉时间轴，避免继续走秒 */
+  function pushDiscord() {
+    if (!api || !api.discord) return;
+    const cfg = discordCfg();
+    if (!cfg.on) return;
+    const t = MU.player && MU.player.current;
+    if (!t) {
+      api.discord.activity(null).catch(() => {});
+      return;
+    }
+    const audio = MU.player && MU.player.audio;
+    const pos = (audio && audio.currentTime) || 0;
+    const dur = (audio && audio.duration) || Number(t.duration) || 0;
+    const playing = !!(MU.player && MU.player.playing);
+    const now = Date.now();
+    const activity = {
+      details: t.title || t.name || '未知歌曲',
+      state: [t.artist, t.album].filter(Boolean).join(' · ') || '未知歌手',
+      timestamps: playing && dur > 0 ? { start: Math.round(now - pos * 1000), end: Math.round(now + (dur - pos) * 1000) } : undefined,
+    };
+    api.discord.activity(activity).catch(() => {});
+  }
+
+  /* ==================== Last.fm / ListenBrainz ==================== */
+  function scrobbleCfg() {
+    const s = MU.state.scrobble || {};
+    const lf = s.lastfm || {};
+    const lb = s.listenbrainz || {};
+    return {
+      lastfm: {
+        on: !!lf.on,
+        apiKey: String(lf.apiKey || ''),
+        apiSecret: String(lf.apiSecret || ''),
+        sessionKey: String(lf.sessionKey || ''),
+        username: String(lf.username || ''),
+      },
+      listenbrainz: { on: !!lb.on, token: String(lb.token || ''), username: String(lb.username || '') },
+    };
+  }
+
+  function applyScrobble() {
+    if (!api || !api.scrobble) return Promise.resolve(null);
+    return api.scrobble.configure(scrobbleCfg()).catch(() => null);
+  }
+
+  /* 播放进度只在「自然前进」时累计：拖动进度条、异常跳秒都不算听过 */
+  const sc = { track: null, startedAt: 0, played: 0, lastPos: 0, nowSent: false, committed: false };
+
+  function scrobbleMeta(t) {
+    const audio = MU.player && MU.player.audio;
+    return {
+      id: t.id,
+      title: t.title || t.name || '',
+      artist: t.artist || '',
+      album: t.album || '',
+      duration: Math.round((audio && audio.duration) || Number(t.duration) || 0),
+    };
+  }
+
+  function scrobbleNow() {
+    if (!api || !api.scrobble || !sc.track || sc.nowSent) return;
+    const cfg = scrobbleCfg();
+    if (!cfg.lastfm.on && !cfg.listenbrainz.on) return;
+    sc.nowSent = true;
+    api.scrobble.nowPlaying(sc.track).catch(() => {});
+  }
+
+  function scrobbleCommit() {
+    if (!api || !api.scrobble || !sc.track || sc.committed || !sc.startedAt) return;
+    const cfg = scrobbleCfg();
+    if (!cfg.lastfm.on && !cfg.listenbrainz.on) return;
+    const audio = MU.player && MU.player.audio;
+    const dur = Math.round((audio && audio.duration) || sc.track.duration || 0);
+    // Last.fm 规则：至少 30 秒，且听过一半或 4 分钟（取更小者）
+    if (dur < 30) return;
+    if (sc.played < Math.min(240, dur / 2)) return;
+    sc.committed = true;
+    api.scrobble.commit(Object.assign({}, sc.track, { duration: dur }), sc.startedAt).catch(() => {});
+  }
+
+  function scrobbleOnTrack(t) {
+    scrobbleCommit();
+    sc.track = t ? scrobbleMeta(t) : null;
+    sc.startedAt = Date.now();
+    sc.played = 0;
+    sc.lastPos = (MU.player && MU.player.audio && MU.player.audio.currentTime) || 0;
+    sc.nowSent = false;
+    sc.committed = false;
+    if (t && MU.player && MU.player.playing) scrobbleNow();
+  }
+
+  function scrobbleTick(current, playing) {
+    if (!sc.track) return;
+    const pos = Number(current) || 0;
+    const delta = pos - sc.lastPos;
+    if (playing && delta > 0 && delta < 2.5) sc.played += delta;
+    sc.lastPos = pos;
+    scrobbleCommit();
+  }
+
+  /* ==================== 跨设备遥控 ==================== */
+  function remoteCfg() {
+    const r = MU.state.remote || {};
+    let token = String(r.token || '');
+    if (!token) {
+      token = (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random())
+        .replace(/-/g, '')
+        .slice(0, 24);
+      MU.state.remote = Object.assign({ on: false, port: 47800 }, r, { token });
+      if (MU.store && MU.store.save) MU.store.save();
+    }
+    return { on: !!r.on, port: Number(r.port) || 47800, token };
+  }
+
+  function applyRemote() {
+    if (!api || !api.remote) return Promise.resolve({ ok: false, error: '桌面版才有遥控' });
+    const cfg = remoteCfg();
+    if (!cfg.on) {
+      return api.remote
+        .stop()
+        .then(() => ({ ok: true, running: false }))
+        .catch(() => ({ ok: false, running: false }));
+    }
+    return api.remote.start(cfg).catch((err) => ({ ok: false, error: (err && err.message) || String(err) }));
+  }
+
+  let remoteLastPush = 0;
+  function pushRemoteState(force) {
+    if (!api || !api.remote) return;
+    const cfg = remoteCfg();
+    if (!cfg.on) return;
+    const now = Date.now();
+    if (!force && now - remoteLastPush < 900) return;
+    remoteLastPush = now;
+    const t = MU.player && MU.player.current;
+    const audio = MU.player && MU.player.audio;
+    let cover = '';
+    if (t) {
+      try {
+        cover = (MU.sources && MU.sources.coverFor ? MU.sources.coverFor(t) : '') || MU.tags.coverUrl(t) || '';
+      } catch {
+        cover = '';
+      }
+    }
+    const queue = ((MU.player && MU.player.queue) || []).map((x) => ({
+      title: x.title || x.name || '',
+      artist: x.artist || '',
+    }));
+    api.remote
+      .pushState({
+        playing: !!(MU.player && MU.player.playing),
+        title: t ? t.title || t.name || '' : '',
+        artist: t ? t.artist || '' : '',
+        album: t ? t.album || '' : '',
+        cover,
+        position: (audio && audio.currentTime) || 0,
+        duration: (audio && audio.duration) || Number(t && t.duration) || 0,
+        volume: (MU.player && MU.player.volume) || 0,
+        muted: !!(MU.player && MU.player.muted),
+        queue,
+        index: (MU.player && MU.player.index) || 0,
+      })
+      .catch(() => {});
   }
 
   /** 把按键事件拼成 Electron accelerator；必须带修饰键 */
@@ -1234,8 +1435,9 @@
   }
 
   /* ==================== settings ==================== */
-  /** 背景来源：跟随封面 / 背景库（导入式，见 bg-lib.js） */
-  function bgPickerRow(label, hint, getCfg, onChange) {
+  /** 背景来源：跟随封面 / 背景库（导入式，见 bg-lib.js）
+      hideNote=true 时不显示当前背景名/说明，只留标题和分段按钮 */
+  function bgPickerRow(label, hint, getCfg, onChange, hideNote) {
     const row = U.el('div', { class: 'modal__row modal__row--stack' });
     const head = U.el('div', { class: 'set-head' });
     const left = U.el('div');
@@ -1245,12 +1447,13 @@
 
     // 标题和分段放在同一行，设置面板能短一截
     const seg = U.el('div', { class: 'seg seg--inline' });
-    const note = U.el('small', { class: 'set-note' });
+    const note = hideNote ? null : U.el('small', { class: 'set-note' });
 
     const paint = () => {
       const cur = getCfg() || { mode: 'cover' };
       const isLib = (cur.mode || 'cover') !== 'cover';
       for (const b of seg.children) b.classList.toggle('is-active', (b.dataset.mode === 'lib') === isLib);
+      if (!note) return;
       const p = MU.BgLayer.pathOf(cur);
       note.textContent = p ? cur.name || MU.BgLayer.shortPath(p) : '把封面糊成一层底图';
     };
@@ -1277,7 +1480,7 @@
 
     head.appendChild(seg);
     row.appendChild(head);
-    row.appendChild(note);
+    if (note) row.appendChild(note);
     paint();
     return row;
   }
@@ -1291,6 +1494,90 @@
     if (d < 3600e3) return Math.round(d / 60e3) + ' 分钟前';
     if (d < 86400e3) return Math.round(d / 3600e3) + ' 小时前';
     return Math.round(d / 86400e3) + ' 天前';
+  }
+
+  /** 设置页分类收纳：把已有的小节按主题装进可折叠分组
+      节点是移动而不是重建，事件绑定全部保留。 */
+  function groupSettings(body) {
+    const groups = [
+      { id: 'desktop', label: '桌面与窗口', hint: '悬浮窗、桌面歌词、字幕透明度与托盘' },
+      { id: 'audio', label: '播放与音效', hint: '均衡器与全局快捷键' },
+      { id: 'sources', label: '音源与连接', hint: '插件、音乐服务器、联动与遥控' },
+      { id: 'lyrics', label: '歌词与背景', hint: '节奏画面、歌词背景与全局背景' },
+      { id: 'storage', label: '存储', hint: '缓存清理与离线歌曲' },
+    ];
+    const titleMap = {
+      桌面悬浮窗: 'desktop',
+      桌面: 'desktop',
+      音效: 'audio',
+      音源插件: 'sources',
+      音乐服务器: 'sources',
+      联动: 'sources',
+      遥控: 'sources',
+      歌词页: 'lyrics',
+      存储: 'storage',
+    };
+
+    const sections = [];
+    let cur = null;
+    for (const node of Array.from(body.children)) {
+      if (node.classList.contains('modal__title') || node.classList.contains('modal__foot')) continue;
+      if (node.classList.contains('set-sec__title')) {
+        cur = { title: node.textContent.trim(), nodes: [node] };
+        sections.push(cur);
+      } else if (cur) {
+        cur.nodes.push(node);
+      }
+    }
+
+    const saved = (MU.state && MU.state.settingsGroups) || {};
+    const wrap = U.el('div', { class: 'set-groups' });
+
+    for (const g of groups) {
+      const secs = sections.filter((s) => titleMap[s.title] === g.id);
+      if (!secs.length) continue;
+
+      const box = U.el('div', { class: 'set-group' });
+      const head = U.el('button', { class: 'set-group__head', type: 'button' });
+      head.appendChild(U.el('span', { class: 'set-group__name', text: g.label }));
+      head.appendChild(U.el('small', { class: 'set-group__hint', text: g.hint }));
+      const chev = U.el('span', { class: 'set-group__chev' });
+      chev.appendChild(U.icon('chevron-down'));
+      head.appendChild(chev);
+
+      const content = U.el('div', { class: 'set-group__body' });
+      // 只有一个子小节时，组名已经说明一切，不再重复显示小节标题
+      const dropSubTitle = secs.length === 1;
+      for (const s of secs) {
+        for (const node of s.nodes) {
+          // 单小节分组不再显示小节标题，节点要从 body 里摘掉，否则会留在分组下面
+          if (dropSubTitle && node.classList.contains('set-sec__title')) {
+            node.remove();
+            continue;
+          }
+          content.appendChild(node);
+        }
+      }
+
+      box.append(head, content);
+      wrap.appendChild(box);
+
+      const open = Object.prototype.hasOwnProperty.call(saved, g.id) ? !!saved[g.id] : g.id === 'desktop';
+      box.classList.toggle('is-open', open);
+      content.hidden = !open;
+      head.addEventListener('click', () => {
+        const next = !box.classList.contains('is-open');
+        box.classList.toggle('is-open', next);
+        content.hidden = !next;
+        const st = Object.assign({}, MU.state.settingsGroups || {}, { [g.id]: next });
+        MU.state.settingsGroups = st;
+        MU.store.set('settingsGroups', st, true);
+      });
+    }
+
+    const title = body.querySelector('.modal__title');
+    if (title) title.after(wrap);
+    else body.prepend(wrap);
   }
 
   function openSettings() {
@@ -1446,6 +1733,32 @@
     deskRow.appendChild(deskSw.el);
     body.appendChild(deskRow);
 
+    // 桌面歌词透明度：去掉底板后，这一项就是「字有多透」
+    const lyrOpRow = U.el('div', { class: 'modal__row modal__row--stack' });
+    const lyrOpHead = U.el('div', { class: 'set-head' });
+    lyrOpHead.appendChild(U.el('div', { text: '桌面歌词透明度' }));
+    const lyrOpVal = U.el('small', { class: 'num', text: Math.round(lyricDeskCfg().opacity * 100) + '%' });
+    lyrOpHead.appendChild(lyrOpVal);
+    lyrOpRow.appendChild(lyrOpHead);
+    const lyrOpRange = U.el('input', {
+      type: 'range',
+      class: 'slider',
+      min: '12',
+      max: '100',
+      step: '1',
+      value: String(Math.round(lyricDeskCfg().opacity * 100)),
+    });
+    lyrOpRow.appendChild(lyrOpRange);
+    body.appendChild(lyrOpRow);
+    paintRange(lyrOpRange);
+    lyrOpRange.addEventListener('input', () => {
+      const v = parseInt(lyrOpRange.value, 10);
+      lyrOpVal.textContent = v + '%';
+      paintRange(lyrOpRange);
+      saveLyricDesk({ opacity: v / 100 });
+      if (lyricDeskCfg().on && api && api.lyricWindow) api.lyricWindow.sync({ opacity: v / 100 });
+    });
+
     const trayRow = U.el('div', { class: 'modal__row' });
     const trayLeft = U.el('div');
     trayLeft.appendChild(U.el('div', { text: '关闭窗口时留在托盘' }));
@@ -1530,13 +1843,628 @@
       })
     );
 
+    /* ---------------- 音源插件 ---------------- */
+    body.appendChild(U.el('div', { class: 'set-sec__title', text: '音源插件' }));
+
+    const plugBox = U.el('div', { class: 'cache-box' });
+    const plugHead = U.el('div', { class: 'cache-head' });
+    const plugLeft = U.el('div');
+    plugLeft.appendChild(U.el('div', { text: '已安装音源' }));
+    plugLeft.appendChild(U.el('small', { text: '停用后首页、搜索、歌单和喜欢都不再出现这一家' }));
+    plugHead.appendChild(plugLeft);
+
+    const plugBtns = U.el('div', { class: 'plug-actions' });
+    const plugImport = U.el('button', { class: 'btn', type: 'button', text: '导入…' });
+    const plugCheck = U.el('button', { class: 'btn', type: 'button', text: '检查更新' });
+    const plugDir = U.el('button', { class: 'btn', type: 'button', text: '打开目录' });
+    plugBtns.append(plugImport, plugCheck, plugDir);
+    plugHead.appendChild(plugBtns);
+    plugBox.appendChild(plugHead);
+
+    const plugList = U.el('div', { class: 'plug-list' });
+    plugBox.appendChild(plugList);
+    body.appendChild(plugBox);
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: '插件是可选的音源脚本：.js 在沙箱里运行，.native.cjs 可以 require 依赖。删除会进回收站，可随时还原。',
+      })
+    );
+
+    /* ---------------- 音乐服务器：Subsonic / Navidrome ---------------- */
+    body.appendChild(U.el('div', { class: 'set-sec__title', text: '音乐服务器' }));
+
+    const ssRow = U.el('div', { class: 'modal__row' });
+    const ssLeft = U.el('div');
+    ssLeft.appendChild(U.el('div', { text: 'Subsonic / Navidrome' }));
+    ssLeft.appendChild(U.el('small', { text: '接入自建音乐库；搜索、歌单和播放都走服务器' }));
+    ssRow.appendChild(ssLeft);
+    const ssStatus = U.el('div', { class: 'set-note', text: '未配置' });
+    const ssSw = switchEl(false, (on) => {
+      ssStatus.textContent = on ? '已开启，保存后生效' : '已停用，保存后生效';
+    });
+    ssRow.appendChild(ssSw.el);
+    body.appendChild(ssRow);
+    body.appendChild(ssStatus);
+
+    const ssLine1 = U.el('div', { class: 'set-inline' });
+    const ssUrl = U.el('input', { class: 'set-input', placeholder: 'http://192.168.1.10:4533', spellcheck: 'false' });
+    const ssUser = U.el('input', { class: 'set-input', placeholder: '用户名', spellcheck: 'false' });
+    ssLine1.append(ssUrl, ssUser);
+    body.appendChild(ssLine1);
+
+    const ssLine2 = U.el('div', { class: 'set-inline' });
+    const ssPass = U.el('input', { class: 'set-input', type: 'password', placeholder: '密码', spellcheck: 'false' });
+    const ssTest = U.el('button', { class: 'btn', type: 'button', text: '测试连接' });
+    const ssSave = U.el('button', { class: 'btn', type: 'button', text: '保存' });
+    ssLine2.append(ssPass, ssTest, ssSave);
+    body.appendChild(ssLine2);
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: '地址填到端口即可（如 http://192.168.1.10:4533）。保存时会先 ping 一次，通过后出现在音源列表里。',
+      })
+    );
+
+    const ssFill = async () => {
+      if (!api || !api.sources || !api.sources.subsonicGet) return;
+      const r = await api.sources.subsonicGet().catch(() => null);
+      if (!r || !r.ok) return;
+      const c = r.cfg || {};
+      ssUrl.value = c.url || '';
+      ssUser.value = c.username || '';
+      ssPass.value = c.password || '';
+      ssSw.el.classList.toggle('is-on', !!c.enabled);
+      ssSw.el.setAttribute('aria-checked', c.enabled ? 'true' : 'false');
+      ssStatus.textContent = c.enabled ? '已启用' + (c.url ? '：' + c.url : '') : '未启用';
+    };
+    ssFill();
+
+    ssTest.addEventListener('click', async () => {
+      ssTest.disabled = true;
+      ssTest.textContent = '测试中…';
+      const r = await api.sources.subsonicTest({ url: ssUrl.value, username: ssUser.value, password: ssPass.value }).catch(() => null);
+      ssTest.disabled = false;
+      ssTest.textContent = '测试连接';
+      ssStatus.textContent = r && r.ok ? '连接成功' + (r.version ? ' · 服务端 ' + r.version : '') : '连接失败：' + ((r && r.error) || '未知错误');
+    });
+
+    ssSave.addEventListener('click', async () => {
+      ssSave.disabled = true;
+      ssSave.textContent = '保存中…';
+      const r = await api.sources
+        .subsonicSave({
+          enabled: ssSw.el.classList.contains('is-on'),
+          url: ssUrl.value,
+          username: ssUser.value,
+          password: ssPass.value,
+        })
+        .catch(() => null);
+      ssSave.disabled = false;
+      ssSave.textContent = '保存';
+      if (!r || !r.ok) {
+        ssStatus.textContent = '保存失败：' + ((r && r.error) || '未知错误');
+        return;
+      }
+      ssStatus.textContent = r.cfg && r.cfg.enabled ? '已启用' + (r.cfg.url ? '：' + r.cfg.url : '') : '已停用';
+      MU.island.notify('音乐服务器配置已保存', 'done');
+      await refreshSourcesAfterChange();
+      readPlugins();
+    });
+
+    let plugState = { list: [] };
+    const plugUpdates = new Map();
+
+    const refreshSourcesAfterChange = async () => {
+      if (!MU.sources) return;
+      const list = await MU.sources.init(true);
+      const cur = MU.state.sourceActive;
+      if (cur && !list.some((s) => s.id === cur)) MU.sources.setActive('');
+      MU.bus.emit('source:active', { sourceId: MU.state.sourceActive || '', changed: true });
+    };
+
+    const renderPlugins = () => {
+      // 容错：某些接口（如 setEnabled 旧返回）会把 list 数组直接放在顶层
+      if (Array.isArray(plugState)) plugState = { list: plugState };
+      plugList.replaceChildren();
+      if (!api || !api.sources || !api.sources.adminList) {
+        plugList.appendChild(U.el('div', { class: 'plug-empty', text: '插件管理只在桌面版可用' }));
+        return;
+      }
+      if (!plugState.list.length) {
+        plugList.appendChild(U.el('div', { class: 'plug-empty', text: '还没有安装音源插件' }));
+        return;
+      }
+      for (const p of plugState.list) {
+        const row = U.el('div', { class: 'plug-row' + (p.enabled ? '' : ' is-off') });
+        const main = U.el('div', { class: 'plug-main' });
+        const nameLine = U.el('div', { class: 'plug-name' });
+        nameLine.appendChild(U.el('span', { text: p.name || p.id }));
+        if (p.version) nameLine.appendChild(U.el('em', { class: 'plug-ver', text: 'v' + p.version }));
+        if (p.builtin) nameLine.appendChild(U.el('em', { class: 'plug-tag', text: '内置' }));
+        if (p.native) nameLine.appendChild(U.el('em', { class: 'plug-tag', text: '原生' }));
+        if (!p.enabled) nameLine.appendChild(U.el('em', { class: 'plug-tag is-off', text: '已停用' }));
+        main.appendChild(nameLine);
+        main.appendChild(U.el('small', { class: 'plug-file', text: p.file || p.id + ' · 随应用提供' }));
+        row.appendChild(main);
+
+        const side = U.el('div', { class: 'plug-side' });
+        const u = plugUpdates.get(p.id);
+        if (u && u.newer) {
+          const ub = U.el('button', { class: 'btn plug-upd', type: 'button', text: '更新到 ' + u.latest });
+          ub.addEventListener('click', async () => {
+            ub.disabled = true;
+            ub.textContent = '更新中…';
+            const r = await api.sources.applyUpdate(p.id).catch(() => null);
+            if (r && r.ok) {
+              if (r.list) plugState = r.list;
+              plugUpdates.delete(p.id);
+              MU.island.notify((p.name || p.id) + ' 已更新到 ' + r.version, 'done');
+              await refreshSourcesAfterChange();
+            } else {
+              MU.island.notify('更新失败：' + ((r && r.error) || '未知错误'), 'error');
+            }
+            renderPlugins();
+          });
+          side.appendChild(ub);
+        }
+
+        if (!p.builtin) {
+          const del = U.el('button', { class: 'btn plug-del', type: 'button', text: '删除' });
+          del.addEventListener('click', async () => {
+            if (del.dataset.armed !== '1') {
+              del.dataset.armed = '1';
+              del.textContent = '确认删除';
+              setTimeout(() => {
+                if (del.isConnected && del.dataset.armed === '1') {
+                  del.dataset.armed = '0';
+                  del.textContent = '删除';
+                }
+              }, 3000);
+              return;
+            }
+            del.disabled = true;
+            const r = await api.sources.removePlugin(p.id).catch(() => null);
+            if (r && r.ok) {
+              if (r.list) plugState = r.list;
+              MU.island.notify('已删除 ' + (p.name || p.id) + '（可在回收站还原）', 'info');
+              await refreshSourcesAfterChange();
+            } else {
+              MU.island.notify('删除失败：' + ((r && r.error) || '未知错误'), 'error');
+            }
+            renderPlugins();
+          });
+          side.appendChild(del);
+        }
+
+        const sw = switchEl(!!p.enabled, async (on) => {
+          const r = await api.sources.setEnabled(p.id, on).catch(() => null);
+          if (r && r.ok && r.list) {
+            plugState = r.list;
+            await refreshSourcesAfterChange();
+          } else {
+            sw.el.classList.toggle('is-on', !on);
+            MU.island.notify('切换失败：' + ((r && r.error) || '未知错误'), 'error');
+          }
+          renderPlugins();
+        });
+        side.appendChild(sw.el);
+        row.appendChild(side);
+        plugList.appendChild(row);
+      }
+    };
+
+    const readPlugins = async () => {
+      if (!api || !api.sources || !api.sources.adminList) {
+        renderPlugins();
+        return;
+      }
+      const r = await api.sources.adminList().catch(() => null);
+      if (r && r.list) plugState = r;
+      renderPlugins();
+    };
+
+    const checkPlugins = async () => {
+      if (!api || !api.sources || !api.sources.checkUpdates) return;
+      const old = plugCheck.textContent;
+      plugCheck.disabled = true;
+      plugCheck.textContent = '检查中…';
+      const r = await api.sources.checkUpdates().catch(() => null);
+      plugCheck.disabled = false;
+      plugCheck.textContent = old;
+      if (!r || !r.ok) {
+        MU.island.notify('检查插件更新失败：' + ((r && r.error) || '网络不可用'), 'error');
+        return;
+      }
+      plugUpdates.clear();
+      let n = 0;
+      for (const u of r.list || []) {
+        if (u.newer) n += 1;
+        if (u.newer || u.error) plugUpdates.set(u.id, u);
+      }
+      renderPlugins();
+      MU.island.notify(
+        n ? `发现 ${n} 个插件可更新` : r.list && r.list.length ? '插件都是最新版本' : '没有声明更新源的插件',
+        n ? 'info' : 'done'
+      );
+    };
+
+    plugImport.addEventListener('click', async () => {
+      if (!api || !api.sources || !api.sources.importPlugins) return;
+      plugImport.disabled = true;
+      const r = await api.sources.importPlugins().catch(() => null);
+      plugImport.disabled = false;
+      if (r && r.canceled) return;
+      if (r && r.list) plugState = r.list;
+      if (r && r.imported && r.imported.length) MU.island.notify('已导入 ' + r.imported.join('、'), 'done');
+      if (r && r.failed && r.failed.length) MU.island.notify('导入失败：' + r.failed.join('；'), 'error');
+      await refreshSourcesAfterChange();
+      renderPlugins();
+      checkPlugins();
+    });
+    plugCheck.addEventListener('click', checkPlugins);
+    plugDir.addEventListener('click', () => {
+      if (api && api.sources && api.sources.openDir) api.sources.openDir().catch(() => {});
+    });
+    readPlugins();
+
+    /* ---------------- 联动：Discord ---------------- */
+    body.appendChild(U.el('div', { class: 'set-sec__title', text: '联动' }));
+
+    const dcCfg = discordCfg();
+    const dcRow = U.el('div', { class: 'modal__row' });
+    const dcLeft = U.el('div');
+    dcLeft.appendChild(U.el('div', { text: 'Discord 状态' }));
+    dcLeft.appendChild(U.el('small', { text: '在 Discord 个人资料里显示正在听的歌（Listening）' }));
+    dcRow.appendChild(dcLeft);
+    const dcStatus = U.el('div', { class: 'set-note', text: '未连接' });
+    const paintDcStatus = (s) => {
+      if (!dcStatus.isConnected) return;
+      if (!s) {
+        dcStatus.textContent = '未连接';
+        return;
+      }
+      if (!s.enabled) dcStatus.textContent = '已关闭';
+      else if (s.connected) dcStatus.textContent = '已连接 Discord';
+      else dcStatus.textContent = s.error || '正在连接 Discord…';
+    };
+    const dcSw = switchEl(dcCfg.on, (on) => {
+      const cfg = Object.assign(discordCfg(), { on });
+      MU.store.set('discord', cfg, true);
+      applyDiscord().then((r) => {
+        if (on && (!cfg.clientId || !r || !r.enabled)) {
+          MU.island.notify('先在下面填 Discord Client ID，再打开这个开关', 'info');
+        }
+        paintDcStatus(r);
+      });
+    });
+    dcRow.appendChild(dcSw.el);
+    body.appendChild(dcRow);
+    body.appendChild(dcStatus);
+
+    const dcIdRow = U.el('div', { class: 'modal__row modal__row--stack' });
+    const dcIdHead = U.el('div', { class: 'set-head' });
+    dcIdHead.appendChild(U.el('div', { text: 'Discord Client ID' }));
+    dcIdHead.appendChild(U.el('small', { class: 'num', text: 'Application ID' }));
+    dcIdRow.appendChild(dcIdHead);
+    const dcIdLine = U.el('div', { class: 'set-inline' });
+    const dcIdInput = U.el('input', {
+      class: 'set-input',
+      placeholder: '在 discord.com/developers 新建应用后复制 Application ID',
+      value: dcCfg.clientId,
+      spellcheck: 'false',
+    });
+    const dcIdSave = U.el('button', { class: 'btn', type: 'button', text: '保存' });
+    const saveDcId = () => {
+      const v = String(dcIdInput.value || '').trim();
+      if (v && !/^\d{5,25}$/.test(v)) {
+        MU.island.notify('Client ID 应该是一串数字', 'error');
+        return;
+      }
+      MU.store.set('discord', Object.assign(discordCfg(), { clientId: v }), true);
+      applyDiscord().then(paintDcStatus);
+      MU.island.notify(v ? 'Discord Client ID 已保存' : '已清空 Discord Client ID', 'done');
+    };
+    dcIdSave.addEventListener('click', saveDcId);
+    dcIdInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') saveDcId();
+    });
+    dcIdLine.append(dcIdInput, dcIdSave);
+    dcIdRow.appendChild(dcIdLine);
+    body.appendChild(dcIdRow);
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: 'Discord 要求每个应用有自己的 Application ID；只在本机使用，不会上传。改完开关或 ID 后状态会自动重连。',
+      })
+    );
+
+    if (api && api.discord) {
+      api.discord.onStatus(paintDcStatus);
+      api.discord.status().then(paintDcStatus).catch(() => {});
+    }
+
+    /* Last.fm */
+    const scSetting = scrobbleCfg();
+    const lfRow = U.el('div', { class: 'modal__row' });
+    const lfLeft = U.el('div');
+    lfLeft.appendChild(U.el('div', { text: 'Last.fm 记录' }));
+    lfLeft.appendChild(U.el('small', { text: '播放过半后自动 scrobble；需要自己的 API Key' }));
+    lfRow.appendChild(lfLeft);
+    const lfStatus = U.el('div', { class: 'set-note' });
+    const paintLf = () => {
+      const lf = scrobbleCfg().lastfm;
+      if (!lf.on) lfStatus.textContent = '已关闭';
+      else if (lf.sessionKey) lfStatus.textContent = '已授权' + (lf.username ? '：' + lf.username : '');
+      else if (lf.apiKey && lf.apiSecret) lfStatus.textContent = '有 Key，等待授权';
+      else lfStatus.textContent = '还没有填 API Key / Secret';
+    };
+    const lfSw = switchEl(scSetting.lastfm.on, (on) => {
+      const cur = scrobbleCfg();
+      cur.lastfm.on = on;
+      MU.store.set('scrobble', cur, true);
+      applyScrobble();
+      paintLf();
+      if (on && !cur.lastfm.sessionKey) MU.island.notify('Last.fm 还需要完成一次授权', 'info');
+    });
+    lfRow.appendChild(lfSw.el);
+    body.appendChild(lfRow);
+    body.appendChild(lfStatus);
+
+    const lfKeys = U.el('div', { class: 'modal__row modal__row--stack' });
+    const lfKeyLine = U.el('div', { class: 'set-inline' });
+    const lfKeyInput = U.el('input', { class: 'set-input', placeholder: 'API Key', value: scSetting.lastfm.apiKey, spellcheck: 'false' });
+    const lfSecretInput = U.el('input', { class: 'set-input', placeholder: 'Shared Secret', value: scSetting.lastfm.apiSecret, spellcheck: 'false' });
+    lfKeyLine.append(lfKeyInput, lfSecretInput);
+    lfKeys.appendChild(lfKeyLine);
+
+    let lfToken = '';
+    const lfBtnLine = U.el('div', { class: 'set-inline' });
+    const lfSave = U.el('button', { class: 'btn', type: 'button', text: '保存并授权' });
+    const lfDone = U.el('button', { class: 'btn', type: 'button', text: '我已完成授权' });
+    const lfCheckBtn = U.el('button', { class: 'btn', type: 'button', text: '验证' });
+    lfBtnLine.append(lfSave, lfDone, lfCheckBtn);
+    lfKeys.appendChild(lfBtnLine);
+    body.appendChild(lfKeys);
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: '在 last.fm/api/account/create 建一个应用，把 API Key 与 Shared Secret 填进来；授权页在浏览器打开，点完「同意」再回来点「我已完成授权」。',
+      })
+    );
+    paintLf();
+
+    lfSave.addEventListener('click', async () => {
+      const cur = scrobbleCfg();
+      cur.lastfm.apiKey = String(lfKeyInput.value || '').trim();
+      cur.lastfm.apiSecret = String(lfSecretInput.value || '').trim();
+      if (!cur.lastfm.apiKey || !cur.lastfm.apiSecret) {
+        MU.island.notify('API Key 和 Shared Secret 都要填', 'error');
+        return;
+      }
+      MU.store.set('scrobble', cur, true);
+      await applyScrobble();
+      lfSave.disabled = true;
+      const r = await api.scrobble.lastfmAuthStart().catch(() => null);
+      lfSave.disabled = false;
+      if (!r || !r.ok) {
+        lfStatus.textContent = '发起授权失败：' + ((r && r.error) || '未知错误');
+        return;
+      }
+      lfToken = r.token;
+      if (r.url && api.openExternal) api.openExternal(r.url);
+      lfStatus.textContent = '已打开授权页，同意后回来点「我已完成授权」';
+      paintLf();
+    });
+
+    lfDone.addEventListener('click', async () => {
+      if (!lfToken) {
+        lfStatus.textContent = '先点「保存并授权」拿到授权 token';
+        return;
+      }
+      lfDone.disabled = true;
+      const r = await api.scrobble.lastfmAuthComplete(lfToken).catch(() => null);
+      lfDone.disabled = false;
+      if (!r || !r.ok) {
+        lfStatus.textContent = '授权失败：' + ((r && r.error) || '未知错误');
+        return;
+      }
+      const cur = scrobbleCfg();
+      cur.lastfm.sessionKey = r.sessionKey;
+      cur.lastfm.username = r.username || '';
+      MU.store.set('scrobble', cur, true);
+      await applyScrobble();
+      lfToken = '';
+      paintLf();
+      MU.island.notify('Last.fm 授权成功' + (r.username ? '：' + r.username : ''), 'done');
+    });
+
+    lfCheckBtn.addEventListener('click', async () => {
+      lfCheckBtn.disabled = true;
+      const r = await api.scrobble.lastfmValidate().catch(() => null);
+      lfCheckBtn.disabled = false;
+      if (!r || !r.ok) {
+        lfStatus.textContent = '验证失败：' + ((r && r.error) || '未知错误');
+        return;
+      }
+      const cur = scrobbleCfg();
+      cur.lastfm.username = r.username || cur.lastfm.username;
+      MU.store.set('scrobble', cur, true);
+      paintLf();
+      MU.island.notify('Last.fm 授权有效' + (r.username ? '：' + r.username : ''), 'done');
+    });
+
+    /* ListenBrainz */
+    const lbRow = U.el('div', { class: 'modal__row' });
+    const lbLeft = U.el('div');
+    lbLeft.appendChild(U.el('div', { text: 'ListenBrainz 记录' }));
+    lbLeft.appendChild(U.el('small', { text: '提交「正在播放」与完整收听记录，只需要 User Token' }));
+    lbRow.appendChild(lbLeft);
+    const lbStatus = U.el('div', { class: 'set-note' });
+    const paintLb = () => {
+      const lb = scrobbleCfg().listenbrainz;
+      if (!lb.on) lbStatus.textContent = '已关闭';
+      else if (lb.token) lbStatus.textContent = '已配置' + (lb.username ? '：' + lb.username : '');
+      else lbStatus.textContent = '还没有填 User Token';
+    };
+    const lbSw = switchEl(scSetting.listenbrainz.on, (on) => {
+      const cur = scrobbleCfg();
+      cur.listenbrainz.on = on;
+      MU.store.set('scrobble', cur, true);
+      applyScrobble();
+      paintLb();
+      if (on && !cur.listenbrainz.token) MU.island.notify('ListenBrainz 还需要填 User Token', 'info');
+    });
+    lbRow.appendChild(lbSw.el);
+    body.appendChild(lbRow);
+    body.appendChild(lbStatus);
+
+    const lbLine = U.el('div', { class: 'set-inline' });
+    const lbInput = U.el('input', {
+      class: 'set-input',
+      placeholder: 'ListenBrainz User Token',
+      value: scSetting.listenbrainz.token,
+      spellcheck: 'false',
+    });
+    const lbSave = U.el('button', { class: 'btn', type: 'button', text: '保存并验证' });
+    lbLine.append(lbInput, lbSave);
+    body.appendChild(lbLine);
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: 'Token 在 listenbrainz.org/settings 里复制。验证只发一次只读请求，不会提交任何收听记录。',
+      })
+    );
+    paintLb();
+
+    lbSave.addEventListener('click', async () => {
+      const cur = scrobbleCfg();
+      cur.listenbrainz.token = String(lbInput.value || '').trim();
+      MU.store.set('scrobble', cur, true);
+      await applyScrobble();
+      if (!cur.listenbrainz.token) {
+        paintLb();
+        return;
+      }
+      lbSave.disabled = true;
+      lbSave.textContent = '验证中…';
+      const r = await api.scrobble.listenbrainzValidate().catch(() => null);
+      lbSave.disabled = false;
+      lbSave.textContent = '保存并验证';
+      if (!r || !r.ok) {
+        lbStatus.textContent = '验证失败：' + ((r && r.error) || '未知错误');
+        return;
+      }
+      const next = scrobbleCfg();
+      next.listenbrainz.username = r.username || next.listenbrainz.username;
+      MU.store.set('scrobble', next, true);
+      paintLb();
+      MU.island.notify('ListenBrainz Token 有效' + (r.username ? '：' + r.username : ''), 'done');
+    });
+
+    /* ---------------- 遥控 ---------------- */
+    body.appendChild(U.el('div', { class: 'set-sec__title', text: '遥控' }));
+
+    const rcCfg = remoteCfg();
+    const rcRow = U.el('div', { class: 'modal__row' });
+    const rcLeft = U.el('div');
+    rcLeft.appendChild(U.el('div', { text: '局域网遥控' }));
+    rcLeft.appendChild(U.el('small', { text: '手机浏览器打开链接即可控制播放，只在同一 Wi-Fi 内有效' }));
+    rcRow.appendChild(rcLeft);
+    const rcUrl = U.el('div', { class: 'set-note', text: '未开启' });
+    rcUrl.style.userSelect = 'all';
+    rcUrl.style.wordBreak = 'break-all';
+    const rcSw = switchEl(rcCfg.on, async (on) => {
+      MU.state.remote = Object.assign({}, MU.state.remote, { on });
+      MU.store.set('remote', MU.state.remote, true);
+      const r = await applyRemote();
+      if (!r || !r.ok) {
+        MU.island.notify('遥控启动失败：' + ((r && r.error) || '未知错误'), 'error');
+        rcUrl.textContent = '未开启';
+        return;
+      }
+      if (r.running) {
+        rcUrl.textContent = r.url || '';
+        MU.island.notify('遥控已开启，复制链接到手机打开', 'done');
+        pushRemoteState(true);
+      } else {
+        rcUrl.textContent = '未开启';
+      }
+    });
+    rcRow.appendChild(rcSw.el);
+    body.appendChild(rcRow);
+    body.appendChild(rcUrl);
+
+    const rcLine = U.el('div', { class: 'set-inline' });
+    const rcPort = U.el('input', {
+      class: 'set-input',
+      style: 'max-width:120px;flex:none',
+      placeholder: '端口',
+      value: String(rcCfg.port),
+      spellcheck: 'false',
+    });
+    const rcCopy = U.el('button', { class: 'btn', type: 'button', text: '复制链接' });
+    const rcApply = U.el('button', { class: 'btn', type: 'button', text: '应用端口' });
+    rcLine.append(rcPort, rcCopy, rcApply);
+    body.appendChild(rcLine);
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: '链接里带一次性访问 token，别人拿到链接就能控制；不需要时关掉开关即可。端口被占用时换一个（1024–65535）。',
+      })
+    );
+
+    const paintRemoteInfo = async () => {
+      if (!api || !api.remote) return;
+      const info = await api.remote.info().catch(() => null);
+      if (info && info.ok && info.running) {
+        rcUrl.textContent = info.url || '';
+        rcSw.el.classList.add('is-on');
+        rcSw.el.setAttribute('aria-checked', 'true');
+      } else if (!rcCfg.on && rcUrl.textContent === '未开启') {
+        rcUrl.textContent = '未开启';
+      }
+    };
+    paintRemoteInfo();
+
+    rcCopy.addEventListener('click', async () => {
+      const text = rcUrl.textContent || '';
+      if (!/^https?:/.test(text)) {
+        MU.island.notify('先打开遥控开关', 'info');
+        return;
+      }
+      const r = await api.share.copyText(text).catch(() => null);
+      if (r && r.ok) MU.island.notify('遥控链接已复制', 'done');
+    });
+
+    rcApply.addEventListener('click', async () => {
+      const port = parseInt(rcPort.value, 10);
+      if (!(port >= 1024 && port <= 65535)) {
+        MU.island.notify('端口要在 1024–65535 之间', 'error');
+        return;
+      }
+      MU.state.remote = Object.assign({}, MU.state.remote, { port });
+      MU.store.set('remote', MU.state.remote, true);
+      if (!rcSw.el.classList.contains('is-on')) {
+        MU.island.notify('端口已保存，打开开关后生效', 'done');
+        return;
+      }
+      const r = await applyRemote();
+      if (r && r.ok && r.running) {
+        rcUrl.textContent = r.url || '';
+        MU.island.notify('遥控端口已切换', 'done');
+      } else {
+        MU.island.notify('切换失败：' + ((r && r.error) || '未知错误'), 'error');
+      }
+    });
+
     /* ---------------- 歌词页 / 全局背景 ---------------- */
     body.appendChild(U.el('div', { class: 'set-sec__title', text: '歌词页' }));
 
     const rhythmRow = U.el('div', { class: 'modal__row' });
     const rhythmLeft = U.el('div');
     rhythmLeft.appendChild(U.el('div', { text: '纯音乐自动进入节奏画面' }));
-    rhythmLeft.appendChild(U.el('small', { text: '歌词显示约 5 秒后，把纯音乐歌词页变成四轨节奏画面' }));
+    rhythmLeft.appendChild(U.el('small', { text: '歌词显示约 5 秒后进入；画面右上角可切换轨道 / 脉冲' }));
     rhythmRow.appendChild(rhythmLeft);
     const rhythmSw = switchEl(MU.state.rhythmAuto !== false, (v) => {
       MU.store.set('rhythmAuto', v);
@@ -1545,12 +2473,11 @@
     body.appendChild(rhythmRow);
 
     body.appendChild(
-      bgPickerRow('背景', null, () => MU.state.lyricBg, (c) => MU.lyricsView.setBg(c))
+      bgPickerRow('歌词背景', null, () => MU.state.lyricBg, (c) => MU.lyricsView.setBg(c), true)
     );
 
-    body.appendChild(U.el('div', { class: 'set-sec__title', text: '全局背景' }));
     body.appendChild(
-      bgPickerRow('背景', null, () => MU.state.homeBg, (c) => setAppBg(c))
+      bgPickerRow('全局背景', null, () => MU.state.homeBg, (c) => setAppBg(c), true)
     );
     body.appendChild(
       U.el('div', {
@@ -1727,6 +2654,7 @@
     foot.appendChild(ok);
     body.appendChild(foot);
 
+    groupSettings(body);
     MU.bus.emit('ui:modal', { content: body });
   }
 
@@ -2196,6 +3124,20 @@
     MU.bus.on('player:quality', (t) => {
       if (t && MU.player.current && t.id === MU.player.current.id) syncNowPlaying(t);
     });
+    // Discord Rich Presence 跟随曲目与播放状态；进度由时间戳表达，不逐秒上报
+    MU.bus.on('player:track', () => pushDiscord());
+    MU.bus.on('player:playstate', () => pushDiscord());
+    // 听歌记录：切歌时结算上一首，播放中累计有效收听时长
+    MU.bus.on('player:track', (t) => scrobbleOnTrack(t));
+    MU.bus.on('player:playstate', (playing) => {
+      if (playing) scrobbleNow();
+    });
+    MU.bus.on('player:time', ({ current }) => scrobbleTick(current, !!(MU.player && MU.player.playing)));
+    // 遥控页状态：时间与音量变化节流推送，切歌/播放状态强制推
+    MU.bus.on('player:track', () => pushRemoteState(true));
+    MU.bus.on('player:playstate', () => pushRemoteState(true));
+    MU.bus.on('player:time', () => pushRemoteState(false));
+    MU.bus.on('player:volume', () => pushRemoteState(true));
   }
 
   function setProgressVisual(r) {
@@ -2733,16 +3675,6 @@
     payload: miniPayload, // 调试/测试用：看当前会推给悬浮窗什么
     lyrics: setMiniLyrics,
     _coverCache: miniCoverCache, // 测试用：确认缓存有上限
-  };
-
-  // 桌面歌词：调试/自动化用同一套入口
-  MU.desktopLyric = {
-    open: openDesktopLyric,
-    close: closeDesktopLyric,
-    toggle: toggleDesktopLyric,
-    push: pushDesktopLyric,
-    payload: desktopLyricPayload,
-    setLock: setLyricDeskLock,
   };
 
   // 歌词页顶部那枚键要能切全屏，把能力露出去（主界面标题栏用同一套逻辑）

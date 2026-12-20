@@ -1841,6 +1841,11 @@ html[data-theme="light"] #lyr .icon-btn:hover {
 html[data-theme="light"] #lyr .icon-btn.is-active:hover {
   background: var(--accent-soft);
 }
+/* 播放键在歌词层是「白底 + 深色图标」：上面把 --tx-1 换成了白色，
+   而 --bg-0 还是浅色，不单独指定图标色就会变成白底白图标 */
+html[data-theme="light"] #lyr .pb-play {
+  color: #0b0d14;
+}
 /* 取歌词/无歌词的提示卡：浅色下的玻璃卡在照片上会发白，白字就糊了，
    这里固定成深玻璃，两种背景上都读得清 */
 html[data-theme="light"] #lyr .lyr__none-card {

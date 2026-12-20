@@ -114,6 +114,13 @@ const api = {
   // misc
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   version: () => ipcRenderer.invoke('app:version'),
+  // 歌词分享：剪贴板、导出 LRC、保存分享卡片
+  share: {
+    copyText: (text) => ipcRenderer.invoke('share:copyText', text),
+    saveText: (opts) => ipcRenderer.invoke('share:saveText', opts),
+    saveImage: (opts) => ipcRenderer.invoke('share:saveImage', opts),
+    fetchImage: (url) => ipcRenderer.invoke('share:fetchImage', url),
+  },
   // 设置页的「清除缓存」：显示体积、按整组清理
   cache: {
     info: () => ipcRenderer.invoke('cache:info'),
@@ -176,6 +183,17 @@ const api = {
     likedIds: (sourceId) => ipcRenderer.invoke('source:likedIds', sourceId),
     openDir: () => ipcRenderer.invoke('source:openDir'),
     dir: () => ipcRenderer.invoke('source:dir'),
+    // 插件管理器
+    adminList: () => ipcRenderer.invoke('source:adminList'),
+    setEnabled: (id, on) => ipcRenderer.invoke('source:setEnabled', id, on),
+    importPlugins: () => ipcRenderer.invoke('source:import'),
+    removePlugin: (id) => ipcRenderer.invoke('source:remove', id),
+    revealPlugin: (id) => ipcRenderer.invoke('source:reveal', id),
+    checkUpdates: () => ipcRenderer.invoke('source:checkUpdates'),
+    applyUpdate: (id) => ipcRenderer.invoke('source:applyUpdate', id),
+    subsonicGet: () => ipcRenderer.invoke('subsonic:get'),
+    subsonicTest: (cfg) => ipcRenderer.invoke('subsonic:test', cfg),
+    subsonicSave: (cfg) => ipcRenderer.invoke('subsonic:save', cfg),
     // 登录：扫码 / 轮询 / 取消 / 状态 / 退出
     loginStart: (sourceId, opts) => ipcRenderer.invoke('source:loginStart', sourceId, opts),
     loginPoll: (sourceId, key) => ipcRenderer.invoke('source:loginPoll', sourceId, key),
@@ -265,6 +283,43 @@ const api = {
       const fn = (_e, on) => cb(on);
       ipcRenderer.on('lyric:locked', fn);
       return () => ipcRenderer.removeListener('lyric:locked', fn);
+    },
+  },
+
+  // Discord Rich Presence
+  discord: {
+    configure: (cfg) => ipcRenderer.invoke('discord:configure', cfg),
+    activity: (a) => ipcRenderer.invoke('discord:activity', a),
+    status: () => ipcRenderer.invoke('discord:status'),
+    onStatus: (cb) => {
+      const fn = (_e, s) => cb(s);
+      ipcRenderer.on('discord:status', fn);
+      return () => ipcRenderer.removeListener('discord:status', fn);
+    },
+  },
+
+  // Last.fm / ListenBrainz
+  scrobble: {
+    configure: (cfg) => ipcRenderer.invoke('scrobble:configure', cfg),
+    nowPlaying: (track) => ipcRenderer.invoke('scrobble:nowPlaying', track),
+    commit: (track, startedAt) => ipcRenderer.invoke('scrobble:commit', track, startedAt),
+    status: () => ipcRenderer.invoke('scrobble:status'),
+    lastfmAuthStart: () => ipcRenderer.invoke('scrobble:lastfmAuthStart'),
+    lastfmAuthComplete: (token) => ipcRenderer.invoke('scrobble:lastfmAuthComplete', token),
+    lastfmValidate: () => ipcRenderer.invoke('scrobble:lastfmValidate'),
+    listenbrainzValidate: () => ipcRenderer.invoke('scrobble:listenbrainzValidate'),
+  },
+
+  // 跨设备遥控（局域网网页）
+  remote: {
+    start: (cfg) => ipcRenderer.invoke('remote:start', cfg),
+    stop: () => ipcRenderer.invoke('remote:stop'),
+    pushState: (state) => ipcRenderer.invoke('remote:state', state),
+    info: () => ipcRenderer.invoke('remote:info'),
+    onCmd: (cb) => {
+      const fn = (_e, c) => cb(c);
+      ipcRenderer.on('remote:cmd', fn);
+      return () => ipcRenderer.removeListener('remote:cmd', fn);
     },
   },
 

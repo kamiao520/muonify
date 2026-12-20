@@ -14,6 +14,8 @@
     lyricStyle: 'classic',
     // 纯音乐歌词页：显示歌词约 5 秒后自动进入四轨节奏画面
     rhythmAuto: true,
+    // 节奏画面样式：highway=四轨音符；pulse=环形频谱
+    rhythmScene: 'highway',
     // 歌词页背景：cover=跟着封面糊一层；file=本地图片/视频；we=壁纸引擎的视频壁纸
     lyricBg: { mode: 'cover', path: null },
     // 首页背景：同样的三种来源，只在首页显示
@@ -55,6 +57,17 @@
       next: 'Ctrl+Alt+Right',
       showMain: 'Ctrl+Alt+Shift+M',
     },
+    // 联动：Discord Rich Presence（Client ID 来自用户自己的 Discord Application）
+    discord: { on: false, clientId: '' },
+    // 听歌记录上报：Last.fm（API Key/Secret + 授权后的 session）与 ListenBrainz（token）
+    scrobble: {
+      lastfm: { on: false, apiKey: '', apiSecret: '', sessionKey: '', username: '' },
+      listenbrainz: { on: false, token: '', username: '' },
+    },
+    // 跨设备遥控：局域网网页遥控，token 首次开启时生成
+    remote: { on: false, port: 47800, token: '' },
+    // 设置页分类的展开状态：{ desktop: true, audio: false, ... }
+    settingsGroups: {},
   };
 
   const state = Object.assign({}, DEFAULTS);

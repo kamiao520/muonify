@@ -117,6 +117,10 @@
       this._grid = null;
       this._gridCursor = 0;
       this._gridToken = 0;
+      // 节奏画面：highway=四轨音符；pulse=环形频谱
+      this.scene = MU.state && MU.state.rhythmScene === 'pulse' ? 'pulse' : 'highway';
+      this._pulseRings = [];
+      this._lastBeatSeen = 0;
       this._resetAudioState();
       this._bind();
     }
@@ -174,6 +178,7 @@
         document.body.appendChild(flash);
       }
       this._flashEl = flash;
+      this._buildSceneBar();
       MU.bus.on('player:playstate', () => this._syncLoop());
       if (this.stage && window.ResizeObserver) {
         this._ro = new ResizeObserver(() => { if (this.active) this._resize(); });
@@ -190,6 +195,45 @@
       if (this.active) this.exit();
       this.track = track || null;
       this.doc = null;
+    }
+
+    /** 画面切换：轨道 / 环形脉冲，选择记在本机 */
+    _buildSceneBar() {
+      if (!this.root) return;
+      const bar = document.createElement('div');
+      bar.className = 'rhythm__scenes';
+      const scenes = [
+        ['highway', '轨道'],
+        ['pulse', '脉冲'],
+      ];
+      for (const [id, label] of scenes) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.scene = id;
+        b.textContent = label;
+        b.classList.toggle('is-active', this.scene === id);
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.setScene(id);
+        });
+        bar.appendChild(b);
+      }
+      this.root.appendChild(bar);
+      this._sceneBar = bar;
+    }
+
+    setScene(id) {
+      const next = id === 'pulse' ? 'pulse' : 'highway';
+      if (next === this.scene) return;
+      this.scene = next;
+      this._pulseRings = [];
+      this._lastBeatSeen = 0;
+      if (MU.store) MU.store.set('rhythmScene', next, true);
+      if (this._sceneBar) {
+        for (const b of this._sceneBar.children) b.classList.toggle('is-active', b.dataset.scene === next);
+      }
+      const audio = MU.player && MU.player.audio;
+      this._draw((audio && audio.currentTime) || 0);
     }
 
     onLyrics(track, doc) {
@@ -384,8 +428,12 @@
       const g = this.g;
       if (!g) return;
       const W = this._w, H = this._h;
-      const judgeY = JUDGE_Y * H;
       g.clearRect(0, 0, W, H);
+      if (this.scene === 'pulse') {
+        this._drawPulse(g, now);
+        return;
+      }
+      const judgeY = JUDGE_Y * H;
       // 重音/高潮时画面轻微震动（每档持续不同，见 SHAKE_DUR）
       const shakeDur = this._shakeDur || 0.24;
       const shake = (this._shakeAt && !(MU.state && MU.state.reduceMotion))
@@ -467,6 +515,126 @@
       if (shake > 0) g.restore();
     }
 
+    /* 脉冲画面：环形频谱 + 节拍扩散环 + 波形圈，和四轨共用同一套节拍检测 */
+    _drawPulse(g, now) {
+      const W = this._w;
+      const H = this._h;
+      if (!W || !H) return;
+      const cx = W / 2;
+      const cy = H * 0.47;
+      const R = Math.min(W, H) * 0.235;
+      const spec = this._spec || [];
+      const bins = spec.length;
+      const bass = bins ? (spec[1] + spec[2] + spec[3] + spec[4]) / 4 / 255 : 0;
+      const rms = Math.min(1, (this._prevRms || 0) * 2.2);
+      const beatPulse = this._beatAt ? Math.max(0, 1 - (now - this._beatAt) / 0.28) : 0;
+      const climax = this._climaxAt ? Math.max(0, 1 - (now - this._climaxAt) / 0.7) : 0;
+
+      // 背景光晕：低频越强，主色荡得越开
+      const glow = g.createRadialGradient(cx, cy, R * 0.2, cx, cy, R * (2.2 + bass * 0.8 + climax * 0.5));
+      glow.addColorStop(0, hexA(this._c1, this._light ? 0.16 : 0.3));
+      glow.addColorStop(0.55, hexA(this._c2, this._light ? 0.06 : 0.1));
+      glow.addColorStop(1, hexA(this._c1, 0));
+      g.fillStyle = glow;
+      g.fillRect(0, 0, W, H);
+
+      // 每次重音加一圈扩散环
+      if (this._beatAt && this._beatAt !== this._lastBeatSeen) {
+        this._lastBeatSeen = this._beatAt;
+        this._pulseRings.push({ t: now, lv: this._strongAt === this._beatAt ? 2 : 1 });
+        if (this._pulseRings.length > 8) this._pulseRings.shift();
+      }
+      g.save();
+      if (!this._light) g.globalCompositeOperation = 'lighter';
+      for (let i = this._pulseRings.length - 1; i >= 0; i--) {
+        const r = this._pulseRings[i];
+        const age = now - r.t;
+        if (!(age >= 0) || age > 1.1) {
+          this._pulseRings.splice(i, 1);
+          continue;
+        }
+        const k = age / 1.1;
+        g.beginPath();
+        g.arc(cx, cy, R * (1.15 + k * 1.5), 0, Math.PI * 2);
+        g.strokeStyle = hexA(r.lv === 2 ? this._c2 : this._c1, (1 - k) * (r.lv === 2 ? 0.5 : 0.28));
+        g.lineWidth = (r.lv === 2 ? 2.6 : 1.6) * (1 - k * 0.5);
+        g.stroke();
+      }
+      g.restore();
+
+      // 环形频谱：低频在底部起步，高频绕一圈
+      const bars = 96;
+      const rot = MU.state && MU.state.reduceMotion ? 0 : now * 0.12;
+      g.save();
+      if (!this._light) g.globalCompositeOperation = 'lighter';
+      g.lineCap = 'round';
+      for (let i = 0; i < bars; i++) {
+        const t = i / bars;
+        const idx = bins ? Math.min(bins - 1, Math.max(0, Math.floor(Math.pow(t, 2.1) * bins * 0.78))) : 0;
+        const v = bins ? spec[idx] / 255 : 0;
+        const ang = t * Math.PI * 2 - Math.PI / 2 + rot;
+        const r1 = R * 1.32;
+        const r2 = r1 + R * 0.55 * (0.08 + v);
+        g.beginPath();
+        g.moveTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+        g.lineTo(cx + Math.cos(ang) * r2, cy + Math.sin(ang) * r2);
+        g.strokeStyle = hexA(this._c1, this._light ? 0.18 + 0.5 * v : 0.12 + 0.62 * v);
+        g.lineWidth = 2.2;
+        g.stroke();
+      }
+      g.restore();
+
+      // 波形圈：把时域波形直接弯成一圈，鼓点会让它轻轻起伏
+      const N = 180;
+      const base = R * (0.98 + bass * 0.1 + rms * 0.06 + beatPulse * 0.05);
+      const wave = this._timeBuf;
+      g.beginPath();
+      for (let i = 0; i <= N; i++) {
+        const t = (i % N) / N;
+        const s = wave ? (wave[Math.floor(t * wave.length)] - 128) / 128 : 0;
+        const rad = base * (1 + s * 0.16);
+        const ang = t * Math.PI * 2 - Math.PI / 2 + rot * 0.4;
+        const x = cx + Math.cos(ang) * rad;
+        const y = cy + Math.sin(ang) * rad;
+        if (i === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      }
+      g.closePath();
+      g.strokeStyle = hexA(this._c1, this._light ? 0.55 : 0.72);
+      g.lineWidth = 1.8;
+      if (!this._light) {
+        g.shadowColor = hexA(this._c1, 0.8);
+        g.shadowBlur = 18;
+      }
+      g.stroke();
+      g.shadowBlur = 0;
+
+      // 中心核
+      const coreR = R * (0.56 + rms * 0.1 + bass * 0.08 + beatPulse * 0.05);
+      const core = g.createRadialGradient(cx - coreR * 0.25, cy - coreR * 0.3, coreR * 0.05, cx, cy, coreR);
+      core.addColorStop(0, hexA('#ffffff', this._light ? 0.5 : 0.32));
+      core.addColorStop(0.35, hexA(this._c1, this._light ? 0.32 : 0.42));
+      core.addColorStop(1, hexA(this._c2, this._light ? 0.1 : 0.06));
+      g.beginPath();
+      g.arc(cx, cy, coreR, 0, Math.PI * 2);
+      g.fillStyle = core;
+      g.fill();
+      g.beginPath();
+      g.arc(cx, cy, coreR, 0, Math.PI * 2);
+      g.strokeStyle = hexA(this._c2, this._light ? 0.35 : 0.55);
+      g.lineWidth = 1.4;
+      g.stroke();
+
+      const t = this.track;
+      if (t) {
+        g.textAlign = 'center';
+        g.textBaseline = 'alphabetic';
+        g.fillStyle = this._light ? 'rgba(12,14,22,.55)' : 'rgba(255,255,255,.5)';
+        g.font = '500 13px "Segoe UI", "Microsoft YaHei", sans-serif';
+        const line = [t.title || t.name, t.artist].filter(Boolean).join(' · ');
+        g.fillText(line.slice(0, 60), cx, Math.min(H - 24, cy + R * 2.05));
+      }
+    }
     _drawNotes(g, now) {
       const keep = [];
       let impactLv = 0;
@@ -1040,6 +1208,5 @@
     }
   }
 
-  MU.RhythmView = RhythmView;
   MU.rhythm = new RhythmView();
 })();

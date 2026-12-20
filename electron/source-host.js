@@ -157,6 +157,74 @@ class SourceHost {
     this.sources = new Map(); // id -> { id, name, version, api, file }
     // 首次启动要把随包音源种进用户目录，扫描前先等它落地
     this.ready = Promise.resolve();
+    // 被用户在插件管理器里停用的音源：扫描照样加载，但列表/搜索/取流都不再出现
+    this.disabled = new Set();
+    // 宿主内置音源（如 Subsonic）：不落插件文件，扫描后重新挂回来
+    this.builtins = new Map();
+  }
+
+  setDisabled(ids) {
+    this.disabled = new Set((Array.isArray(ids) ? ids : []).map(String));
+    return this.list();
+  }
+
+  isDisabled(id) {
+    return this.disabled.has(String(id));
+  }
+
+  /** 宿主内置音源：{ id, api, meta }，loadAll 清表后会重新注册 */
+  registerBuiltin(id, api, meta) {
+    if (!id || !api) return;
+    this.builtins.set(id, { api, meta: meta || {} });
+    this.mountBuiltin(id);
+  }
+
+  unmountBuiltin(id) {
+    this.builtins.delete(id);
+    const s = this.sources.get(id);
+    if (s && s.builtin) this.sources.delete(id);
+  }
+
+  mountBuiltin(id) {
+    const b = this.builtins.get(id);
+    if (!b) return;
+    const api = this.adaptApi(b.api);
+    this.sources.set(id, {
+      id,
+      name: api.name || b.meta.name || id,
+      version: api.version || b.meta.version || '',
+      file: '',
+      builtin: true,
+      brand: api.brand || b.meta.brand || null,
+      hint: typeof api.hint === 'string' ? api.hint : b.meta.hint || '',
+      hasLogin: !!(api.login && typeof api.login.start === 'function'),
+      api,
+    });
+  }
+
+  /** 所有已加载音源（含停用的），给插件管理器用 */
+  rawList() {
+    return Array.from(this.sources.values()).map((s) => this.describe(s, !this.disabled.has(s.id)));
+  }
+
+  describe(s, enabled) {
+    return {
+      id: s.id,
+      name: s.name,
+      version: s.version,
+      file: s.file,
+      native: !!s.native,
+      builtin: !!s.builtin,
+      brand: s.brand,
+      hint: s.hint,
+      hasLogin: !!s.hasLogin,
+      enabled: enabled !== false,
+      // 插件可选声明更新源：updateUrl 返回 { version, url, notes }
+      updateUrl: typeof s.api.updateUrl === 'string' ? s.api.updateUrl : '',
+      hasDiscovery: typeof s.api.getDiscovery === 'function',
+      hasLiked: typeof s.api.getLikedSongs === 'function',
+      hasLike: typeof s.api.likeSong === 'function',
+    };
   }
 
   async ensureDir() {
@@ -203,7 +271,18 @@ class SourceHost {
         console.error('[source] load failed', f, err && err.message);
       }
     }
+    // 文件扫描会清空表：把宿主内置音源重新挂上（Subsonic 等）
+    for (const id of this.builtins.keys()) this.mountBuiltin(id);
     return this.list();
+  }
+
+  /** 指定音源 / 全部启用中的音源；停用的直接当作不存在 */
+  targets(sourceId) {
+    if (sourceId) {
+      const s = this.sources.get(sourceId);
+      return s && !this.disabled.has(s.id) ? [s] : [];
+    }
+    return Array.from(this.sources.values()).filter((s) => !this.disabled.has(s.id));
   }
 
   /**
@@ -370,20 +449,9 @@ class SourceHost {
   }
 
   list() {
-    return Array.from(this.sources.values()).map((s) => ({
-      id: s.id,
-      name: s.name,
-      version: s.version,
-      file: s.file,
-      native: !!s.native,
-      brand: s.brand,
-      hint: s.hint,
-      hasLogin: !!s.hasLogin,
-      // 界面按能力决定要不要给入口：没实现就不显示，别点了才报错
-      hasDiscovery: typeof s.api.getDiscovery === 'function',
-      hasLiked: typeof s.api.getLikedSongs === 'function',
-      hasLike: typeof s.api.likeSong === 'function',
-    }));
+    return Array.from(this.sources.values())
+      .filter((s) => !this.disabled.has(s.id))
+      .map((s) => this.describe(s, true));
   }
 
   /* ---------------- 登录 ----------------
@@ -549,7 +617,7 @@ class SourceHost {
   }
 
   async search(keyword, sourceId) {
-    const targets = sourceId ? [this.sources.get(sourceId)].filter(Boolean) : Array.from(this.sources.values());
+    const targets = this.targets(sourceId);
     const results = [];
     for (const src of targets) {
       if (typeof src.api.search !== 'function') continue;
@@ -587,7 +655,9 @@ class SourceHost {
     }
 
     const query = title + ' ' + artist;
-    const ids = [sourceId, ...Array.from(this.sources.keys()).filter((id) => id !== sourceId)];
+    const ids = [sourceId, ...Array.from(this.sources.keys()).filter((id) => id !== sourceId)].filter(
+      (id) => id && !this.disabled.has(id)
+    );
     const started = Date.now();
     let best = '';
     let bestScore = 0;
@@ -624,7 +694,7 @@ class SourceHost {
 
   async getUrl(sourceId, song, quality) {
     const src = this.sources.get(sourceId);
-    if (!src || typeof src.api.getUrl !== 'function') throw new Error('source not available');
+    if (!src || this.disabled.has(src.id) || typeof src.api.getUrl !== 'function') throw new Error('source not available');
     const opts = quality ? { quality: String(quality) } : undefined;
     let out;
     try {
@@ -652,7 +722,7 @@ class SourceHost {
   async qualities(sourceId) {
     if (!this.sources.size) await this.loadAll();
     const src = this.sources.get(sourceId);
-    if (!src || typeof src.api.getQualities !== 'function') return [];
+    if (!src || this.disabled.has(src.id) || typeof src.api.getQualities !== 'function') return [];
     try {
       const list = await this.withTimeout(src.api.getQualities(), 'getQualities', 8000);
       return (Array.isArray(list) ? list : [])
@@ -669,7 +739,7 @@ class SourceHost {
    */
   async getLyric(sourceId, song) {
     const src = this.sources.get(sourceId);
-    if (!src || typeof src.api.getLyric !== 'function') return null;
+    if (!src || this.disabled.has(src.id) || typeof src.api.getLyric !== 'function') return null;
     try {
       const out = await this.withTimeout(src.api.getLyric(song.raw || song), 'getLyric');
       if (!out) return null;
@@ -698,7 +768,7 @@ class SourceHost {
   /* 账号信息：优先当前音源；某一家未登录/报错就跳到下一家，
      不能因为排在前面的音源没登录，就把侧栏整体显示成「未登录」。 */
   async getAccount(sourceId) {
-    const targets = sourceId ? [this.sources.get(sourceId)].filter(Boolean) : Array.from(this.sources.values());
+    const targets = this.targets(sourceId);
     let firstError = '';
     for (const src of targets) {
       if (typeof src.api.getAccount !== 'function') continue;
@@ -721,7 +791,7 @@ class SourceHost {
 
   /** 账号歌单列表：插件可选实现，没实现就返回空 */
   async listPlaylists(sourceId) {
-    const targets = sourceId ? [this.sources.get(sourceId)].filter(Boolean) : Array.from(this.sources.values());
+    const targets = this.targets(sourceId);
     const out = [];
     for (const src of targets) {
       if (typeof src.api.getPlaylists !== 'function') continue;
@@ -762,8 +832,9 @@ class SourceHost {
   async discovery(sourceId) {
     if (!this.sources.size) await this.loadAll();
     let src = sourceId ? this.sources.get(sourceId) : null;
+    if (src && this.disabled.has(src.id)) src = null;
     if (!src) {
-      src = Array.from(this.sources.values()).find((s) => s && s.api && typeof s.api.getDiscovery === 'function') || null;
+      src = this.targets(null).find((s) => s && s.api && typeof s.api.getDiscovery === 'function') || null;
     }
     if (!src || typeof src.api.getDiscovery !== 'function') {
       return { ok: false, error: '当前音源不支持在线发现' };
@@ -796,9 +867,7 @@ class SourceHost {
      一家没登录不该把别家的列表一起吃掉。 */
   async likedSongs(sourceId, page) {
     if (!this.sources.size) await this.loadAll();
-    const targets = sourceId
-      ? [this.sources.get(sourceId)].filter(Boolean)
-      : Array.from(this.sources.values());
+    const targets = this.targets(sourceId);
     const out = [];
     for (const src of targets) {
       if (typeof src.api.getLikedSongs !== 'function') continue;
@@ -832,7 +901,7 @@ class SourceHost {
   async likeSong(sourceId, song, liked) {
     if (!this.sources.size) await this.loadAll();
     const src = this.sources.get(sourceId);
-    if (!src) throw new Error('音源不存在');
+    if (!src || this.disabled.has(src.id)) throw new Error('音源不存在');
     if (typeof src.api.likeSong !== 'function') throw new Error('这个音源不支持同步喜欢');
     const res = await this.withTimeout(src.api.likeSong((song && song.raw) || song, !!liked), 'likeSong', 25000);
     return { liked: res && typeof res.liked === 'boolean' ? res.liked : !!liked };
@@ -843,7 +912,7 @@ class SourceHost {
   async likedIds(sourceId) {
     if (!this.sources.size) await this.loadAll();
     const src = this.sources.get(sourceId);
-    if (!src) throw new Error('音源不存在');
+    if (!src || this.disabled.has(src.id)) throw new Error('音源不存在');
     const ids = [];
 
     if (typeof src.api.getLikedIds === 'function') {
@@ -874,7 +943,7 @@ class SourceHost {
 
   async getPlaylistTracks(sourceId, listId, page) {
     const src = this.sources.get(sourceId);
-    if (!src) throw new Error('音源不存在');
+    if (!src || this.disabled.has(src.id)) throw new Error('音源不存在');
 
     /* 榜单被当成虚拟歌单：id 形如 rank:<rankid>，界面直接复用歌单详情页 */
     const rawId = String(listId || '');

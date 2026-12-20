@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, protocol, shell, net, screen, session, Tray, Menu, nativeImage, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, shell, net, screen, session, Tray, Menu, nativeImage, globalShortcut, clipboard } = require('electron');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
@@ -12,6 +12,11 @@ const { PartyServer } = require('./party-server');
 const { KugouParty } = require('./kugou-party');
 const { NeteaseParty } = require('./netease-party');
 const { SourceHost, proxyRemote, errText } = require('./source-host');
+const { SourceAdmin } = require('./source-admin');
+const { DiscordRPC } = require('./discord-rpc');
+const { Scrobbler } = require('./scrobble');
+const { createSubsonicApi, loadServerConfig, saveServerConfig, testSubsonic, normalizeBase } = require('./subsonic');
+const { RemoteServer } = require('./remote-server');
 const cacheManager = require('./cache-manager');
 const mediaCache = require('./media-cache');
 
@@ -97,6 +102,19 @@ const VIDEO_MIME = {
 
 /** @type {BrowserWindow | null} */
 let win = null;
+
+/* Discord Rich Presence：连接由渲染层下发配置，状态变化回推给设置页 */
+const discord = new DiscordRPC((status) => {
+  if (win && !win.isDestroyed()) win.webContents.send('discord:status', status);
+});
+
+/* 听歌记录上报：凭据由渲染层保存并下发，主进程只负责签名与请求 */
+const scrobbler = new Scrobbler();
+
+/* 跨设备遥控：命令回传给主窗口，播放状态仍只有一份 */
+const remote = new RemoteServer((cmd, value) => {
+  if (win && !win.isDestroyed()) win.webContents.send('remote:cmd', { cmd, value });
+});
 
 // media:// 自定义协议：安全地把本地音频/封面喂给渲染层，避免 file:// 的越权问题
 // corsEnabled 是给「画波形」用的：渲染层要 fetch 整段音频去解码，
@@ -966,8 +984,6 @@ ipcMain.handle('library:exists', async (_e, filePath) => {
   }
 });
 
-ipcMain.handle('app:mediaUrl', (_e, filePath) => `media://local/?p=${encodeURIComponent(filePath)}`);
-
 /* ---------------- 歌词背景 ---------------- */
 // 手动选一张图/一段视频当歌词页背景
 ipcMain.handle('lyrics:pickBg', async () => {
@@ -1475,9 +1491,77 @@ ipcMain.handle('app:openExternal', (_e, url) => {
   if (/^https?:/.test(url)) shell.openExternal(url);
 });
 
-ipcMain.handle('app:platform', () => process.platform);
+/* ---------------- 歌词分享 ----------------
+   复制走主进程剪贴板（渲染层失焦时 navigator.clipboard 会失败）；
+   图片/文本保存统一走保存对话框；封面由主进程取回 dataURL，避免 canvas 跨域污染。 */
+function shareName(raw, fallback) {
+  const s = String(raw || '')
+    .replace(/[\\/:*?"<>|\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return s || fallback;
+}
+
+ipcMain.handle('share:copyText', (_e, text) => {
+  clipboard.writeText(String(text || ''));
+  return { ok: true };
+});
+
+ipcMain.handle('share:saveText', async (_e, opts) => {
+  try {
+    const o = opts || {};
+    const r = await dialog.showSaveDialog(win || undefined, {
+      title: '导出歌词',
+      defaultPath: shareName(o.name, 'lyrics') + '.lrc',
+      filters: [
+        { name: 'LRC 歌词', extensions: ['lrc'] },
+        { name: '文本', extensions: ['txt'] },
+      ],
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    await fs.writeFile(r.filePath, String(o.text || ''), 'utf8');
+    return { ok: true, path: r.filePath };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('share:saveImage', async (_e, opts) => {
+  try {
+    const o = opts || {};
+    const raw = String(o.dataUrl || '');
+    const m = /^data:image\/png;base64,(.+)$/i.exec(raw);
+    if (!m) return { ok: false, error: '图片数据无效' };
+    const r = await dialog.showSaveDialog(win || undefined, {
+      title: '保存分享卡片',
+      defaultPath: shareName(o.name, 'muonify-share') + '.png',
+      filters: [{ name: 'PNG 图片', extensions: ['png'] }],
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    await fs.writeFile(r.filePath, Buffer.from(m[1], 'base64'));
+    return { ok: true, path: r.filePath };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('share:fetchImage', async (_e, url) => {
+  try {
+    const u = String(url || '');
+    if (!/^https?:/i.test(u)) return { ok: false, error: '地址无效' };
+    const res = await net.fetch(u, { headers: { 'User-Agent': 'Muonify/1.0' } });
+    if (!res.ok) return { ok: false, error: '封面返回 ' + res.status };
+    const type = res.headers.get('content-type') || 'image/jpeg';
+    if (!/^image\//i.test(type)) return { ok: false, error: '不是图片' };
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 8 * 1024 * 1024) return { ok: false, error: '图片过大' };
+    return { ok: true, dataUrl: `data:${type.split(';')[0]};base64,${buf.toString('base64')}` };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
 ipcMain.handle('app:version', () => app.getVersion());
-ipcMain.handle('app:minimizeToTrayHint', () => true);
 
 /* ---------------- 缓存（设置页） ---------------- */
 const cacheBase = () => app.getPath('userData');
@@ -1759,8 +1843,44 @@ async function seedSources() {
 
 sources.ready = seedSources();
 
+/* 插件管理器：启停配置、导入、删除、版本更新都走它 */
+const sourceAdmin = new SourceAdmin(sources, app.getPath('userData'));
+const sourceAdminReady = sourceAdmin.init().catch((err) => {
+  console.error('[sources] admin init failed', err && err.message);
+});
+
+/* Subsonic / Navidrome：内置音源，配置存在 userData/server-config.json */
+let subsonicCfg = null;
+let subsonicReady = Promise.resolve();
+
+async function applySubsonic(cfg) {
+  await sourceAdminReady;
+  subsonicCfg = cfg || {};
+  if (subsonicCfg.enabled && subsonicCfg.url && subsonicCfg.username) {
+    const api = createSubsonicApi(subsonicCfg);
+    sources.registerBuiltin('subsonic', api, { name: subsonicCfg.name || 'Subsonic', version: '' });
+  } else {
+    sources.unmountBuiltin('subsonic');
+  }
+  return { enabled: !!(subsonicCfg.enabled && subsonicCfg.url) };
+}
+
+subsonicReady = (async () => {
+  try {
+    const all = await loadServerConfig(app.getPath('userData'));
+    await applySubsonic(all.subsonic || {});
+  } catch (err) {
+    console.error('[subsonic] init failed', err && err.message);
+  }
+})();
+
 ipcMain.handle('source:list', async (_e, reload) => {
-  if (reload) await sources.loadAll();
+  await subsonicReady;
+  if (reload) {
+    await sources.loadAll();
+    const cfg = await sourceAdmin.readConfig();
+    sources.setDisabled(cfg.disabled || []);
+  }
   return sources.list();
 });
 
@@ -1813,6 +1933,115 @@ ipcMain.handle('source:openDir', async () => {
   await sources.ensureDir();
   shell.openPath(sources.dir);
   return sources.dir;
+});
+
+/* ---------------- 插件管理器 ---------------- */
+ipcMain.handle('source:adminList', async () => {
+  await sourceAdminReady;
+  await subsonicReady;
+  return sourceAdmin.list();
+});
+
+ipcMain.handle('source:setEnabled', async (_e, id, on) => {
+  try {
+    await sourceAdminReady;
+    // 返回形状要和 adminList / remove / applyUpdate 一致：list 里再套 { dir, list }
+    return { ok: true, list: await sourceAdmin.setEnabled(String(id || ''), !!on) };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('source:import', async () => {
+  try {
+    await sourceAdminReady;
+    const r = await sourceAdmin.importFiles(win);
+    return Object.assign({ ok: false }, r);
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('source:remove', async (_e, id) => {
+  try {
+    await sourceAdminReady;
+    return await sourceAdmin.remove(String(id || ''));
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('source:reveal', async (_e, id) => {
+  try {
+    await sourceAdminReady;
+    return await sourceAdmin.reveal(String(id || ''));
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('source:checkUpdates', async () => {
+  try {
+    await sourceAdminReady;
+    return { ok: true, list: await sourceAdmin.checkUpdates() };
+  } catch (err) {
+    return { ok: false, error: errText(err), list: [] };
+  }
+});
+
+ipcMain.handle('source:applyUpdate', async (_e, id) => {
+  try {
+    await sourceAdminReady;
+    return await sourceAdmin.applyUpdate(String(id || ''));
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+/* ---------------- Subsonic / Navidrome ---------------- */
+ipcMain.handle('subsonic:get', async () => {
+  await subsonicReady;
+  const cfg = subsonicCfg || {};
+  return { ok: true, cfg: { enabled: !!cfg.enabled, url: cfg.url || '', username: cfg.username || '', password: cfg.password || '', name: cfg.name || 'Subsonic' } };
+});
+
+ipcMain.handle('subsonic:test', async (_e, cfg) => {
+  try {
+    const c = cfg || {};
+    const base = normalizeBase(c.url);
+    if (!base) return { ok: false, error: '还没有填服务器地址' };
+    if (!c.username || !c.password) return { ok: false, error: '用户名和密码都要填' };
+    const r = await testSubsonic({ url: base, username: c.username, password: c.password, name: c.name || 'Subsonic' });
+    return { ok: !!r.ok, version: r.version || '', error: r.ok ? '' : '服务器返回 failed' };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('subsonic:save', async (_e, cfg) => {
+  try {
+    const c = cfg || {};
+    const next = {
+      enabled: !!c.enabled,
+      url: normalizeBase(c.url),
+      username: String(c.username || ''),
+      password: String(c.password || ''),
+      name: String(c.name || 'Subsonic'),
+    };
+    if (next.enabled) {
+      if (!next.url) return { ok: false, error: '还没有填服务器地址' };
+      if (!next.username || !next.password) return { ok: false, error: '用户名和密码都要填' };
+      const ping = await testSubsonic(next);
+      if (!ping.ok) return { ok: false, error: '服务器连上了，但返回的不是正常状态' };
+    }
+    const all = await loadServerConfig(app.getPath('userData'));
+    all.subsonic = next;
+    await saveServerConfig(app.getPath('userData'), all);
+    await applySubsonic(next);
+    return { ok: true, cfg: next, version: '' };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
 });
 
 /* 账号歌单：插件可选能力，未登录时返回带 error 的项让界面提示 */
@@ -1972,6 +2201,9 @@ ipcMain.on('mini:commit', () => {
 let lyricWin = null;
 let lyricCfg = { locked: false, fontSize: 30, opacity: 0.96 };
 const LYRIC_W = 820;
+// 拖动时不能从窗口回读宽高：高 DPI 下 setBounds 会按缩放顺手改尺寸，
+// 回读再写回会一帧一帧把窗口拉长。尺寸只由这里说了算。
+let lyricSize = { w: LYRIC_W, h: 124 };
 
 function lyricHeight(fontSize) {
   // 一行主歌词 + 译文 + 下一句 + 上下留白
@@ -2004,12 +2236,15 @@ function createLyric(opts) {
   if (opts.locked != null) lyricCfg.locked = !!opts.locked;
   const w = LYRIC_W;
   const h = lyricHeight(fs);
+  lyricSize = { w, h };
   let pos = { x: opts.x, y: opts.y };
   if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) pos = defaultLyricPos(w, h);
   pos = clampToWorkArea(pos.x, pos.y, w, h);
 
   if (lyricWin && !lyricWin.isDestroyed()) {
     lyricWin.setBounds({ x: pos.x, y: pos.y, width: w, height: h });
+    const again = lyricWin.getBounds();
+    lyricSize = { w: again.width || w, h: again.height || h };
     lyricWin.setOpacity(clampOpacity(opts.opacity != null ? opts.opacity : lyricCfg.opacity));
     if (!lyricWin.isVisible()) lyricWin.showInactive();
     applyLyricLock();
@@ -2044,6 +2279,10 @@ function createLyric(opts) {
 
   lyricCfg.opacity = clampOpacity(opts.opacity != null ? opts.opacity : lyricCfg.opacity);
   lyricWin.setOpacity(lyricCfg.opacity);
+  // 记下创建后的真实外框尺寸（Windows 可能带 1-2px 非客户区），
+  // 拖动时一直用它，既不回读也不让尺寸漂移
+  const created = lyricWin.getBounds();
+  lyricSize = { w: created.width || w, h: created.height || h };
   lyricWin.setAlwaysOnTop(true, 'screen-saver');
   lyricWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   lyricWin.loadFile(path.join(__dirname, '..', 'src', 'desktop-lyric.html'));
@@ -2087,12 +2326,14 @@ function syncLyric(opts) {
   if (opts.fontSize != null) {
     const fs = Math.min(56, Math.max(18, Math.round(Number(opts.fontSize) || 30)));
     if (fs !== lyricCfg.fontSize) {
-      const b = lyricWin.getBounds();
-      const h = lyricHeight(fs);
+      const deltaH = lyricHeight(fs) - lyricHeight(lyricCfg.fontSize);
+      const h = Math.max(40, (lyricSize.h || lyricHeight(fs)) + deltaH);
       lyricCfg.fontSize = fs;
+      lyricSize = { w: lyricSize.w || LYRIC_W, h };
       // 底边固定：字号变大时向上长，不会顶到任务栏
-      const pos = clampToWorkArea(b.x, b.y + b.height - h, b.width, h);
-      lyricWin.setBounds({ x: pos.x, y: pos.y, width: b.width, height: h });
+      const b = lyricWin.getBounds();
+      const pos = clampToWorkArea(b.x, b.y + b.height - h, lyricSize.w, h);
+      lyricWin.setBounds({ x: pos.x, y: pos.y, width: lyricSize.w, height: h });
       if (!lyricWin.webContents.isDestroyed()) {
         lyricWin.webContents.send('lyric:ui', { locked: !!lyricCfg.locked, fontSize: fs });
       }
@@ -2100,17 +2341,14 @@ function syncLyric(opts) {
   }
 }
 
-/** 和悬浮窗一样：Windows 高 DPI 下移动会顺手改尺寸，每次都把宽高写死 */
+/** 和悬浮窗一样：Windows 高 DPI 下移动会顺手改尺寸。
+    这里直接用主进程记的固定宽高，绝不从窗口回读，避免误差逐帧累加。 */
 function placeLyric(x, y) {
   if (!lyricWin || lyricWin.isDestroyed()) return;
-  const b = lyricWin.getBounds();
-  lyricWin.setBounds({ x, y, width: b.width, height: b.height }, false);
-  const nb = lyricWin.getBounds();
-  if (nb.width !== b.width || nb.height !== b.height) {
-    lyricWin.setResizable(true);
-    lyricWin.setBounds({ x, y, width: b.width, height: b.height }, false);
-    lyricWin.setResizable(false);
-  }
+  const w = lyricSize.w || LYRIC_W;
+  const h = lyricSize.h || lyricHeight(lyricCfg.fontSize);
+  const pos = clampToWorkArea(Math.round(x), Math.round(y), w, h);
+  lyricWin.setBounds({ x: pos.x, y: pos.y, width: w, height: h }, false);
 }
 
 ipcMain.handle('lyric:open', (_e, opts) => {
@@ -2407,6 +2645,12 @@ app.on('will-quit', () => {
   try {
     globalShortcut.unregisterAll();
   } catch {}
+  try {
+    discord.destroy();
+  } catch {}
+  try {
+    remote.stop();
+  } catch {}
 });
 
 /** 锁定后鼠标点不到歌词窗，留一个全局快捷键当解锁出口 */
@@ -2469,6 +2713,80 @@ ipcMain.handle('app:setShortcuts', (_e, cfg) => {
     return { ok: false, error: errText(err), failed: [] };
   }
 });
+
+/* ---------------- Discord Rich Presence ---------------- */
+ipcMain.handle('discord:configure', (_e, cfg) => {
+  try {
+    return Object.assign({ ok: true }, discord.configure(cfg));
+  } catch (err) {
+    return { ok: false, error: errText(err), connected: false };
+  }
+});
+
+ipcMain.handle('discord:activity', (_e, activity) => {
+  try {
+    discord.setActivity(activity);
+    return Object.assign({ ok: true }, discord.status());
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('discord:status', () => discord.status());
+
+/* ---------------- Last.fm / ListenBrainz ---------------- */
+ipcMain.handle('scrobble:configure', (_e, cfg) => {
+  try {
+    return Object.assign({ ok: true }, scrobbler.configure(cfg));
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('scrobble:nowPlaying', async (_e, track) => {
+  try {
+    return Object.assign({ ok: true }, await scrobbler.nowPlaying(track));
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('scrobble:commit', async (_e, track, startedAt) => {
+  try {
+    return Object.assign({ ok: true }, await scrobbler.scrobble(track, startedAt));
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('scrobble:status', () => scrobbler.status());
+ipcMain.handle('scrobble:lastfmAuthStart', () => scrobbler.lastfmAuthStart());
+ipcMain.handle('scrobble:lastfmAuthComplete', (_e, token) => scrobbler.lastfmAuthComplete(token));
+ipcMain.handle('scrobble:lastfmValidate', () => scrobbler.lastfmValidate());
+ipcMain.handle('scrobble:listenbrainzValidate', () => scrobbler.listenbrainzValidate());
+
+/* ---------------- 跨设备遥控 ---------------- */
+ipcMain.handle('remote:start', async (_e, cfg) => {
+  try {
+    const info = await remote.start(cfg);
+    return Object.assign({ ok: true }, info);
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('remote:stop', () => {
+  remote.stop();
+  remote.setState({});
+  return { ok: true, running: false };
+});
+
+ipcMain.handle('remote:state', (_e, state) => {
+  remote.setState(state);
+  return { ok: true };
+});
+
+ipcMain.handle('remote:info', () => Object.assign({ ok: true }, remote.info()));
 
 /* ---------------- listen-together room ---------------- */
 const party = new PartyServer();

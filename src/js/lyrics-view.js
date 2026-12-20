@@ -58,6 +58,7 @@
 
       this.buildStyleBar();
       this.buildBgPicker();
+      this.buildShareMenu();
       this.applyBg();
       this.bind();
       this.stage.dataset.style = this.style;
@@ -217,6 +218,313 @@
       if (!host || !host.classList.contains('is-open')) return;
       host.classList.remove('is-open');
       if (this.bgTrigger) this.bgTrigger.setAttribute('aria-expanded', 'false');
+    }
+
+    /* ---------------- 歌词分享 ---------------- */
+    buildShareMenu() {
+      const host = U.$('#lyr-share');
+      if (!host) return;
+      const api = window.muonium;
+
+      const trigger = U.el('button', { class: 'icon-btn', title: '分享歌词' });
+      trigger.setAttribute('aria-haspopup', 'true');
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.appendChild(U.icon('share'));
+      trigger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = host.classList.toggle('is-open');
+        trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (this.shareNote) this.shareNote.textContent = '';
+      });
+
+      const menu = U.el('div', { class: 'lyr__bgpick-menu' });
+      const note = U.el('div', { class: 'lyr__bgpick-note' });
+      const item = (label, hint) => {
+        const b = U.el('button', { class: 'lyr__bgpick-item' });
+        b.appendChild(U.el('span', { class: 'lyr__bgpick-item-label', text: label }));
+        b.appendChild(U.el('small', { text: hint }));
+        return b;
+      };
+
+      const copyCur = item('复制当前歌词', '当前一句和下一句，带歌曲信息');
+      copyCur.addEventListener('click', () => this.copyLyrics(false));
+
+      const copyAll = item('复制全部歌词', '整首歌词，带歌曲信息');
+      copyAll.addEventListener('click', () => this.copyLyrics(true));
+
+      const exportLrc = item('导出 LRC 文件…', '保留时间轴与翻译，可导入其他播放器');
+      exportLrc.addEventListener('click', () => this.exportLrc());
+
+      const card = item('保存分享卡片…', '生成 900×1200 的 PNG 图片');
+      card.addEventListener('click', () => this.shareCard());
+
+      menu.append(copyCur, copyAll, exportLrc, card, note);
+      host.append(trigger, menu);
+      this.shareTrigger = trigger;
+      this.shareMenu = menu;
+      this.shareNote = note;
+      document.addEventListener('click', () => this.closeShareMenu());
+    }
+
+    closeShareMenu() {
+      const host = U.$('#lyr-share');
+      if (!host || !host.classList.contains('is-open')) return;
+      host.classList.remove('is-open');
+      if (this.shareTrigger) this.shareTrigger.setAttribute('aria-expanded', 'false');
+    }
+
+    shareTrack() {
+      return this.track || (MU.player && MU.player.current) || null;
+    }
+
+    lyricLineText(line) {
+      if (!line) return '';
+      return line.translation ? line.text + '\n' + line.translation : line.text;
+    }
+
+    lyricHeader(track) {
+      const title = (track && (track.title || track.name)) || '未知歌曲';
+      const artist = (track && track.artist) || '未知歌手';
+      return `《${title}》 - ${artist}`;
+    }
+
+    lyricAll() {
+      const lines = this.doc && this.doc.synced ? this.doc.lines : [];
+      return lines.filter((l) => l && l.text).map((l) => this.lyricLineText(l)).join('\n');
+    }
+
+    async copyLyrics(all) {
+      const api = window.muonium;
+      if (!api || !api.share) return;
+      const track = this.shareTrack();
+      if (!track) {
+        if (this.shareNote) this.shareNote.textContent = '还没有正在播放的歌曲';
+        return;
+      }
+      const lines = this.doc && this.doc.synced ? this.doc.lines : [];
+      let body = '';
+      if (lines.length) {
+        if (all) body = this.lyricAll();
+        else {
+          const idx = Math.min(Math.max(0, this._curLine), lines.length - 1);
+          body = lines.slice(idx, idx + 2).map((l) => this.lyricLineText(l)).join('\n');
+        }
+      }
+      const text = this.lyricHeader(track) + (body ? '\n\n' + body : '\n\n（暂无歌词）');
+      const r = await api.share.copyText(text).catch(() => null);
+      if (this.shareNote) this.shareNote.textContent = r && r.ok ? '已复制到剪贴板' : '复制失败';
+      if (r && r.ok) MU.island.notify('歌词已复制', 'done');
+    }
+
+    async exportLrc() {
+      const api = window.muonium;
+      if (!api || !api.share) return;
+      const track = this.shareTrack();
+      if (!track) {
+        if (this.shareNote) this.shareNote.textContent = '还没有正在播放的歌曲';
+        return;
+      }
+      const lines = this.doc && this.doc.synced ? this.doc.lines : [];
+      const pad = (n, w = 2) => String(n).padStart(w, '0');
+      const stamp = (t) => {
+        const sec = Math.max(0, Number(t) || 0);
+        const m = Math.floor(sec / 60);
+        const s = Math.floor(sec % 60);
+        const cs = Math.round((sec - Math.floor(sec)) * 100);
+        return `[${pad(m)}:${pad(s)}.${pad(cs)}]`;
+      };
+      const title = (track.title || track.name || '').replace(/[\r\n]+/g, ' ');
+      const head = [`[ti:${title}]`, `[ar:${track.artist || ''}]`, `[al:${track.album || ''}]`, '[by:Muonify]', ''].join('\n');
+      const body = lines.length
+        ? lines
+            .filter((l) => l && l.text)
+            .map((l) => {
+              const one = stamp(l.time) + l.text;
+              return l.translation ? one + '\n' + stamp(l.time) + l.translation : one;
+            })
+            .join('\n')
+        : '[00:00.00]（暂无歌词）';
+      const name = [track.artist, track.title || track.name].filter(Boolean).join(' - ') || 'lyrics';
+      if (this.shareNote) this.shareNote.textContent = '正在导出…';
+      const r = await api.share.saveText({ name, text: head + body + '\n' }).catch(() => null);
+      if (r && r.ok) {
+        MU.island.notify('LRC 已导出', 'done');
+        this.closeShareMenu();
+      } else if (r && !r.canceled) {
+        if (this.shareNote) this.shareNote.textContent = '导出失败：' + ((r && r.error) || '未知错误');
+      } else if (this.shareNote) {
+        this.shareNote.textContent = '';
+      }
+    }
+
+    async shareCard() {
+      const api = window.muonium;
+      if (!api || !api.share) return;
+      const track = this.shareTrack();
+      if (!track) {
+        if (this.shareNote) this.shareNote.textContent = '还没有正在播放的歌曲';
+        return;
+      }
+      if (this.shareNote) this.shareNote.textContent = '正在生成卡片…';
+      try {
+        const dataUrl = await this.renderShareCard(track);
+        const name = [track.artist, track.title || track.name].filter(Boolean).join(' - ') || 'muonify-share';
+        const r = await api.share.saveImage({ name, dataUrl }).catch(() => null);
+        if (r && r.ok) {
+          MU.island.notify('分享卡片已保存', 'done');
+          this.closeShareMenu();
+        } else if (r && !r.canceled) {
+          if (this.shareNote) this.shareNote.textContent = '保存失败：' + ((r && r.error) || '未知错误');
+        } else if (this.shareNote) {
+          this.shareNote.textContent = '';
+        }
+      } catch (err) {
+        if (this.shareNote) this.shareNote.textContent = '生成失败：' + ((err && err.message) || err);
+      }
+    }
+
+    /** 主进程取封面（避免 canvas 跨域污染），失败就画占位 */
+    async coverForShare(track) {
+      const url = (MU.sources && MU.sources.coverFor ? MU.sources.coverFor(track) : '') || MU.tags.coverUrl(track);
+      if (!url) return null;
+      const api = window.muonium;
+      if (/^https?:/i.test(url) && api && api.share) {
+        const r = await api.share.fetchImage(url).catch(() => null);
+        if (r && r.ok) return r.dataUrl;
+      }
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = url;
+      });
+    }
+
+    /** 900×1200 分享卡：封面 + 歌名 + 当前段歌词 */
+    async renderShareCard(track) {
+      const W = 900;
+      const H = 1200;
+      const cv = document.createElement('canvas');
+      cv.width = W;
+      cv.height = H;
+      const ctx = cv.getContext('2d');
+      const accent = (getComputedStyle(document.documentElement).getPropertyValue('--accent') || '#7c6cff').trim();
+
+      // 底色 + 主色光晕
+      const bg = ctx.createLinearGradient(0, 0, W, H);
+      bg.addColorStop(0, '#0e0e15');
+      bg.addColorStop(1, '#171720');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+      const glow = ctx.createRadialGradient(W * 0.82, H * 0.1, 10, W * 0.82, H * 0.1, 720);
+      glow.addColorStop(0, accent);
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = 0.32;
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = 1;
+
+      const cover = await this.coverForShare(track);
+      const cx = 76;
+      const cy = 92;
+      const cs = 248;
+      if (cover) {
+        ctx.save();
+        if (ctx.roundRect) {
+          ctx.beginPath();
+          ctx.roundRect(cx, cy, cs, cs, 26);
+          ctx.clip();
+        }
+        ctx.drawImage(cover, cx, cy, cs, cs);
+        ctx.restore();
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255,255,255,.16)';
+        ctx.lineWidth = 2;
+        if (ctx.roundRect) {
+          ctx.beginPath();
+          ctx.roundRect(cx, cy, cs, cs, 26);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,.08)';
+        ctx.fillRect(cx, cy, cs, cs);
+        ctx.fillStyle = 'rgba(255,255,255,.35)';
+        ctx.font = '600 64px "Segoe UI", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText((track.title || track.name || '♪').slice(0, 1), cx + cs / 2, cy + cs / 2);
+      }
+
+      // 歌名 / 歌手
+      const tx = cx + cs + 42;
+      const maxW = W - tx - 76;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = 'rgba(255,255,255,.96)';
+      ctx.font = '600 42px "Segoe UI", "Microsoft YaHei", sans-serif';
+      let title = String(track.title || track.name || '未知歌曲');
+      while (ctx.measureText(title).width > maxW && title.length > 1) title = title.slice(0, -1);
+      if (title !== String(track.title || track.name || '')) title = title.slice(0, -1) + '…';
+      ctx.fillText(title, tx, cy + 78);
+      ctx.fillStyle = 'rgba(255,255,255,.6)';
+      ctx.font = '400 27px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.fillText(String(track.artist || '未知歌手').slice(0, 24), tx, cy + 124);
+      ctx.fillStyle = 'rgba(255,255,255,.34)';
+      ctx.font = '400 22px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.fillText(String(track.album || '').slice(0, 26), tx, cy + 162);
+
+      // 品牌
+      ctx.textAlign = 'right';
+      ctx.fillStyle = 'rgba(255,255,255,.42)';
+      ctx.font = '600 22px "Segoe UI", sans-serif';
+      ctx.fillText('MUONIFY', W - 76, cy + 30);
+      ctx.textAlign = 'left';
+
+      // 歌词
+      const lines = this.doc && this.doc.synced ? this.doc.lines : [];
+      const idx = Math.min(Math.max(0, this._curLine), Math.max(0, lines.length - 1));
+      const start = Math.max(0, idx - 1);
+      const around = lines.length ? lines.slice(start, Math.min(lines.length, idx + 4)) : [];
+      let y = 500;
+      if (!around.length) {
+        ctx.fillStyle = 'rgba(255,255,255,.5)';
+        ctx.font = '400 30px "Segoe UI", "Microsoft YaHei", sans-serif';
+        ctx.fillText('纯音乐，请欣赏', 76, y);
+      } else {
+        for (let i = 0; i < around.length; i++) {
+          const line = around[i];
+          const active = start + i === idx;
+          ctx.fillStyle = active ? accent : 'rgba(255,255,255,.52)';
+          ctx.font = active
+            ? '600 40px "Segoe UI", "Microsoft YaHei", sans-serif'
+            : '400 29px "Segoe UI", "Microsoft YaHei", sans-serif';
+          let text = line.text || '';
+          while (ctx.measureText(text).width > W - 152 && text.length > 1) text = text.slice(0, -1);
+          ctx.fillText(text, 76, y);
+          y += active ? 58 : 46;
+          if (line.translation) {
+            ctx.fillStyle = 'rgba(255,255,255,.4)';
+            ctx.font = '400 22px "Segoe UI", "Microsoft YaHei", sans-serif';
+            let tr = line.translation;
+            while (ctx.measureText(tr).width > W - 152 && tr.length > 1) tr = tr.slice(0, -1);
+            ctx.fillText(tr, 76, y);
+            y += 34;
+          }
+        }
+      }
+
+      // 底部
+      ctx.fillStyle = 'rgba(255,255,255,.3)';
+      ctx.font = '400 21px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.fillText('Muonify · 和你一起听', 76, H - 54);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.9;
+      ctx.fillText('♪', W - 76, H - 54);
+      ctx.globalAlpha = 1;
+      return cv.toDataURL('image/png');
     }
 
     setBg(next) {
