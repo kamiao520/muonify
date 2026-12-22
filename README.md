@@ -2,6 +2,8 @@
 
 一个桌面音乐播放器。界面和交互参考了 [MuoniumPlayer](https://github.com/zihe114514/MuoniumPlayer-multiversion)。
 
+手机版（Android）在另一个仓库：[muonify-mobile](https://github.com/kamiao520/muonify-mobile)。
+
 ## 功能
 
 - 本地音乐库：递归扫描，支持 ID3v2、FLAC、MP4/M4A、Ogg，读取内嵌封面
