@@ -1,0 +1,309 @@
+/* ============================================================
+   fest.css — 节日皮肤（冬季 / 圣诞）
+   ------------------------------------------------------------
+   装饰层 .fest-deco 夹在背景层与内容层之间：
+   背景(z0) → 装饰(z0，DOM 在 stage 之前) → 内容(stage)
+   整层 pointer-events:none，不进 tab 序；关闭时整层清空。
+   不新增 backdrop-filter。
+   ============================================================ */
+
+.fest-deco {
+  display: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--rail-w) + 9px);
+  right: 0;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: var(--r-lg);
+  pointer-events: none;
+}
+html[data-fest] .fest-deco {
+  display: block;
+}
+/* 列表/表格页信息密，装饰退到半透明，只留季节氛围，不跟歌名抢注意力 */
+body[data-view]:not([data-view="home"]) .fest-deco {
+  opacity: 0.5;
+}
+
+/* 自定义背景时压一层蒙版：深色压黑、浅色压白，装饰与文字都能站住 */
+.fest-deco__scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--fest-scrim);
+  opacity: 0;
+}
+body.has-app-bg .fest-deco__scrim {
+  opacity: 1;
+}
+
+/* ---------- 冬季 ---------- */
+.fest-aurora {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(45deg, transparent 26%, color-mix(in srgb, var(--fest-deco-1) 8%, transparent) 38%, transparent 52%),
+    linear-gradient(45deg, transparent 56%, color-mix(in srgb, var(--fest-deco-1) 5%, transparent) 68%, transparent 82%);
+}
+.fest-fog {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(52% 34% at 18% 26%, color-mix(in srgb, var(--fest-deco-1) 12%, transparent), transparent 70%),
+    radial-gradient(46% 30% at 78% 64%, color-mix(in srgb, var(--fest-deco-1) 8%, transparent), transparent 70%);
+}
+.fest-fog::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 40%;
+  background: var(--bg-1);
+  opacity: 0.5;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, transparent 100%);
+}
+.fest-fog::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 46%;
+  background: var(--bg-0);
+  opacity: 0.6;
+  mix-blend-mode: multiply;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 72%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 72%);
+}
+/* 照片背景上别把壁纸压死：雾让位给 35% 蒙版 */
+body.has-app-bg .fest-fog::before {
+  opacity: 0.28;
+}
+body.has-app-bg .fest-fog::after {
+  opacity: 0.32;
+}
+
+.fest-frost {
+  position: absolute;
+  width: 440px;
+  height: 440px;
+  opacity: var(--frost-op);
+  background:
+    repeating-linear-gradient(63deg, transparent 0 5px, var(--fest-deco-1) 5px 6px),
+    repeating-linear-gradient(-27deg, transparent 0 7px, var(--fest-deco-1) 7px 8px),
+    repeating-radial-gradient(circle at var(--cx) var(--cy), transparent 0 9px, var(--fest-deco-1) 9px 10px);
+  -webkit-mask-image: radial-gradient(circle 460px at var(--cx) var(--cy), #000 0%, transparent 70%);
+  mask-image: radial-gradient(circle 460px at var(--cx) var(--cy), #000 0%, transparent 70%);
+}
+.fest-frost--tl {
+  top: 0;
+  left: 0;
+  --cx: 0;
+  --cy: 0;
+}
+.fest-frost--tr {
+  top: 0;
+  right: 0;
+  --cx: 100%;
+  --cy: 0;
+}
+.fest-frost--bl {
+  bottom: 0;
+  left: 0;
+  --cx: 0;
+  --cy: 100%;
+}
+.fest-frost--br {
+  bottom: 0;
+  right: 0;
+  --cx: 100%;
+  --cy: 100%;
+}
+
+/* 雪花画布：尺寸由 JS 按 CSS 像素同步 */
+.fest-snow {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ---------- 圣诞 ---------- */
+.fest-warm {
+  position: absolute;
+  inset: 0;
+  opacity: 0.04;
+  background: linear-gradient(180deg, var(--dec-gold) 0%, transparent 32%);
+}
+.fest-hearth {
+  position: absolute;
+  right: -200px;
+  bottom: -253px;
+  width: 906px;
+  height: 746px;
+  border-radius: 50%;
+  opacity: 0.2;
+  background: radial-gradient(closest-side, var(--dec-gold) 0%, transparent 70%);
+}
+.fest-lights {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 124px;
+  display: block;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 7%, #000 93%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 7%, #000 93%, transparent 100%);
+}
+
+.fest-tree {
+  position: absolute;
+  right: -34px;
+  bottom: 8px;
+  width: 136.5px;
+  height: 160px;
+}
+.fest-tree img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: saturate(0.6) brightness(0.95);
+}
+.fest-tree__star {
+  position: absolute;
+  left: 50%;
+  top: 1%;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  background: var(--dec-gold);
+  clip-path: polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%);
+}
+.fest-bauble {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dec-gold);
+}
+
+.fest-gift {
+  position: absolute;
+}
+.fest-gift img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: saturate(0.55);
+}
+.fest-gift__rib-v {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 9.4%;
+  margin-left: -4.7%;
+  background: var(--rib);
+}
+.fest-gift__rib-h {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  top: 62%;
+  height: 6.25%;
+  background: var(--rib);
+  opacity: 0.9;
+}
+/* 礼物放在树脚下：真实首页左下有专辑文字，放左边会压住歌名 */
+.fest-gift--1 {
+  right: 96px;
+  bottom: 0;
+  width: 64px;
+  height: 64px;
+  --rib: var(--dec-gold);
+}
+.fest-gift--2 {
+  right: 150px;
+  bottom: 0;
+  width: 44px;
+  height: 44px;
+  --rib: var(--dec-red);
+}
+.fest-gift--3 {
+  right: 118px;
+  bottom: 54px;
+  width: 34px;
+  height: 34px;
+  --rib: var(--dec-gold);
+}
+
+/* 设置页：四档分段比背景的两档宽 */
+.settings .seg--fest {
+  width: 286px;
+}
+
+/* 浅色与照片背景上：装饰本身加半像素描边，不然金线会糊进亮底 */
+html[data-theme="light"] .fest-lights,
+html[data-theme="light"] .fest-tree,
+html[data-theme="light"] .fest-gift,
+body.has-app-bg .fest-lights,
+body.has-app-bg .fest-tree,
+body.has-app-bg .fest-gift {
+  filter: drop-shadow(0 0 0.5px var(--tx-3));
+}
+
+/* ---------- 内容层的节日点缀（不改布局） ---------- */
+html[data-fest="winter"] .hero__art {
+  outline: 1.5px solid color-mix(in srgb, var(--fest-deco-1) 55%, transparent);
+  outline-offset: 3px;
+}
+html[data-fest="winter"] .playbar {
+  position: relative;
+}
+html[data-fest="winter"] .playbar::before {
+  content: "";
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--snow-line) 22%, var(--snow-line) 78%, transparent);
+  pointer-events: none;
+}
+
+html[data-fest="xmas"] .hero__art {
+  border: 1.5px solid var(--dec-gold);
+}
+html[data-fest="xmas"] .pb-play {
+  position: relative;
+  background: linear-gradient(180deg, var(--fest-play-a) 0%, var(--fest-play-b) 100%);
+  color: var(--fest-play-ink);
+}
+/* 花环：只画金环 + 三颗红果，直径 51px，正好落在 6px 的按钮间距里 */
+html[data-fest="xmas"] .pb-play::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 51px;
+  height: 51px;
+  margin: -25.5px 0 0 -25.5px;
+  border-radius: 50%;
+  border: 2.5px solid var(--dec-gold);
+  background:
+    radial-gradient(circle 3px at 8% 50%, var(--dec-red) 98%, transparent 100%),
+    radial-gradient(circle 3px at 88% 18%, var(--dec-red) 98%, transparent 100%),
+    radial-gradient(circle 3px at 55% 96%, var(--dec-red) 98%, transparent 100%);
+  pointer-events: none;
+}
+html[data-fest="xmas"] .pb-track__fill {
+  background: linear-gradient(180deg, var(--fest-play-a), var(--fest-play-b));
+  box-shadow: 0 0 12px -3px color-mix(in srgb, var(--dec-gold) 85%, transparent);
+}

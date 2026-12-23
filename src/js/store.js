@@ -31,6 +31,8 @@
     queue: [],
     queueIndex: -1,
     reduceMotion: false,
+    // 节日皮肤：none | winter | xmas | auto；chosen 记用户最后明确选的那一档，declined 记拒绝过的季节
+    fest: { mode: 'none', motion: true, chosen: '', declined: '' },
     lyricOffset: 0,
     showTranslation: true,
     // 当前音源：'' = 全部已安装音源一起搜；否则只搜这一个（音源面板里切换）

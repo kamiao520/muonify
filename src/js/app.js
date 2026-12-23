@@ -24,6 +24,7 @@
     document.documentElement.dataset.theme = MU.state.theme || 'dark';
     syncThemeButton();
     if (MU.state.reduceMotion) document.documentElement.style.setProperty('--dur-4', '1ms');
+    if (MU.fest) MU.fest.init();
 
     MU.island = new MU.Island();
     MU.player = new MU.Player();
@@ -1558,6 +1559,7 @@
       { id: 'audio', label: '播放与音效', hint: '均衡器与全局快捷键' },
       { id: 'sources', label: '音源与连接', hint: '插件、音乐服务器、联动与遥控' },
       { id: 'lyrics', label: '歌词与背景', hint: '节奏画面、歌词背景与全局背景' },
+      { id: 'fest', label: '节日外观', hint: '冬季 / 圣诞皮肤与节日动效' },
       { id: 'storage', label: '存储', hint: '缓存清理与离线歌曲' },
     ];
     const titleMap = {
@@ -1569,6 +1571,7 @@
       联动: 'sources',
       遥控: 'sources',
       歌词页: 'lyrics',
+      季节外观: 'fest',
       存储: 'storage',
     };
 
@@ -2565,6 +2568,53 @@
       U.el('div', {
         class: 'set-hint',
         text: '背景库是「导入」式的：图片和视频壁纸复制一份进 Muonify，原文件动都不影响；3D 场景包（scene.pkg）只有壁纸引擎自己能画，导入时会标出来，可以在壁纸引擎里录成 mp4 再导。',
+      })
+    );
+
+    /* ---------------- 季节外观 ---------------- */
+    body.appendChild(U.el('div', { class: 'set-sec__title', text: '季节外观' }));
+
+    const festCfg = MU.fest ? MU.fest.cfg() : { mode: 'none', motion: true };
+    const festRow = U.el('div', { class: 'modal__row modal__row--stack' });
+    const festHead = U.el('div', { class: 'set-head' });
+    const festLeft = U.el('div');
+    festLeft.appendChild(U.el('div', { text: '节日皮肤' }));
+    festLeft.appendChild(U.el('small', { text: '冬季与圣诞各带深浅两套，和自定义背景一起用' }));
+    festHead.appendChild(festLeft);
+
+    const festSeg = U.el('div', { class: 'seg seg--inline seg--fest' });
+    for (const item of [
+      ['none', '关闭'],
+      ['winter', '冬季'],
+      ['xmas', '圣诞'],
+      ['auto', '自动'],
+    ]) {
+      const b = U.el('button', { class: 'seg__btn' + (festCfg.mode === item[0] ? ' is-active' : ''), type: 'button', text: item[1] });
+      b.addEventListener('click', () => {
+        for (const x of festSeg.children) x.classList.toggle('is-active', x === b);
+        if (MU.fest) MU.fest.set({ mode: item[0], chosen: item[0] });
+      });
+      festSeg.appendChild(b);
+    }
+    festHead.appendChild(festSeg);
+    festRow.appendChild(festHead);
+    body.appendChild(festRow);
+
+    const festMotionRow = U.el('div', { class: 'modal__row' });
+    const festMotionLeft = U.el('div');
+    festMotionLeft.appendChild(U.el('div', { text: '节日动效' }));
+    festMotionLeft.appendChild(U.el('small', { text: '关掉后雪花静止，灯串、树和礼物保留' }));
+    festMotionRow.appendChild(festMotionLeft);
+    const festMotionSw = switchEl(festCfg.motion !== false, (v) => {
+      if (MU.fest) MU.fest.set({ motion: v });
+    });
+    festMotionRow.appendChild(festMotionSw.el);
+    body.appendChild(festMotionRow);
+
+    body.appendChild(
+      U.el('div', {
+        class: 'set-hint',
+        text: '自动：12 月用圣诞，11 月到次年 2 月用冬季，其余时间关闭。雪花会在减少动态、窗口最小化或视频背景掉帧时自动停下或减半。',
       })
     );
 

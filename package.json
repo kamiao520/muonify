@@ -1,7 +1,7 @@
 {
   "name": "muonify",
   "productName": "Muonify",
-  "version": "1.6.23",
+  "version": "1.6.25",
   "description": "Muonify — a liquid-glass music player for your local library, with word-by-word lyrics, dynamic island, and listen-together rooms.",
   "main": "electron/main.js",
   "author": "Muonify",

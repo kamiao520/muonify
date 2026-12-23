@@ -221,5 +221,22 @@ const parsedV1 = T.parse(Buffer.alloc(0).buffer, '.mp3', v1.buffer.slice(v1.byte
 ok('id3v1: title', parsedV1.title === 'V1 Title', parsedV1.title);
 ok('id3v1: track', parsedV1.track === 7 || parsedV1.track === '7', parsedV1.track);
 
+/* ---------- 12. 节日皮肤：auto 档按月解析 ---------- */
+const festCode = fs.readFileSync(path.join(root, 'fest.js'), 'utf8');
+new Function('window', 'document', festCode)(global.window, {});
+const F = global.window.MU.fest;
+ok('fest: manual winter', F.resolve('winter') === 'winter');
+ok('fest: manual xmas', F.resolve('xmas') === 'xmas');
+ok('fest: auto dec = xmas', F.resolve('auto', new Date(2026, 11, 1)) === 'xmas');
+ok('fest: auto nov = winter', F.resolve('auto', new Date(2026, 10, 20)) === 'winter');
+ok('fest: auto jan = winter', F.resolve('auto', new Date(2027, 0, 9)) === 'winter');
+ok('fest: auto jul = none', F.resolve('auto', new Date(2026, 6, 1)) === 'none');
+ok('fest: junk mode = none', F.resolve('santa') === 'none');
+ok('fest: season dec = xmas', F.seasonOf(new Date(2026, 11, 24)) === 'xmas');
+ok('fest: season nov = winter', F.seasonOf(new Date(2026, 10, 10)) === 'winter');
+ok('fest: season feb = winter', F.seasonOf(new Date(2027, 1, 10)) === 'winter');
+ok('fest: season jul = blank', F.seasonOf(new Date(2026, 6, 10)) === '');
+ok('fest: winter season shares key', F.seasonKey(new Date(2026, 11, 24)) === F.seasonKey(new Date(2027, 0, 10)));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
